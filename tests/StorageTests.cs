@@ -150,6 +150,126 @@ internal static class StorageTests
         CheckInvalidTaskFile(root, "completion-before-creation", delegate(AppData data) { ProjectTask task = data.Projects[0].Tasks[0]; task.IsCompleted = true; task.CompletedUtc = task.CreatedUtc.AddMinutes(-1); });
     }
 
+    private static void CheckTaskOrdering(string root, DateTime now)
+    {
+        string directory = Path.Combine(root, "task-ordering");
+        var store = new DataStore(directory);
+        TaskProject low = store.AddProject("低优先级", TaskPriority.Low, now);
+        TaskProject high = store.AddProject("高优先级", TaskPriority.High, now);
+        TaskProject normal = store.AddProject("默认中优先级", now);
+        TaskProject last = store.AddProject("另一个高优先级", TaskPriority.High, now);
+        Check(store.Data.Projects.Select(p => p.Number).SequenceEqual(new[] { 1, 2, 3, 4 }) && store.Data.NextProjectNumber == 5, "projects receive stable sequential numbers");
+        Check(normal.Priority == TaskPriority.Normal, "old project API defaults to normal priority");
+        Check(store.GetProjectsByPriority().Select(p => p.Number).SequenceEqual(new[] { 2, 4, 3, 1 }), "projects sort high to low then by stable number");
+        ProjectTask first = store.AddTask(high.Id, "低任务", TaskPriority.Low, now);
+        ProjectTask second = store.AddTask(high.Id, "高任务", TaskPriority.High, now);
+        ProjectTask third = store.AddTask(high.Id, "中任务", now);
+        ProjectTask fourth = store.AddTask(high.Id, "另一高任务", TaskPriority.High, now);
+        store.SetTaskCompleted(high.Id, second.Id, true, now.AddMinutes(1));
+        Check(third.Priority == TaskPriority.Normal && store.GetTasksByPriority(high.Id).Select(t => t.Number).SequenceEqual(new[] { 2, 4, 3, 1 }), "tasks sort by priority and number without demoting completed tasks");
+        Check(store.Data.Projects.Select(p => p.Number).SequenceEqual(new[] { 1, 2, 3, 4 }) && high.Tasks.Select(t => t.Number).SequenceEqual(new[] { 1, 2, 3, 4 }), "display sorting never reorders stored lists or renumbers items");
+        Check(store.AddTask(low.Id, "项目内从1开始", now).Number == 1, "each project has an independent task number sequence");
+        store.UpdateProject(low.Id, "  升为高优先级  ", TaskPriority.High);
+        store.UpdateTask(high.Id, first.Id, "  升为高任务  ", TaskPriority.High);
+        Check(low.Name == "升为高优先级" && low.Number == 1 && low.Priority == TaskPriority.High, "project update changes name and priority together without renumbering");
+        Check(first.Title == "升为高任务" && first.Number == 1 && first.Priority == TaskPriority.High, "task update changes title and priority together without renumbering");
+        Check(store.GetProjectsByPriority().Select(p => p.Number).SequenceEqual(new[] { 1, 2, 4, 3 }) && store.GetTasksByPriority(high.Id).Select(t => t.Number).SequenceEqual(new[] { 1, 2, 4, 3 }), "priority updates immediately affect ordering");
+        store.RenameProject(low.Id, "仅改项目名");
+        store.RenameTask(high.Id, first.Id, "仅改任务名");
+        Check(low.Priority == TaskPriority.High && first.Priority == TaskPriority.High, "legacy rename APIs preserve priority");
+        var restored = new DataStore(directory);
+        Check(restored.GetProjectsByPriority().Select(p => p.Number).SequenceEqual(new[] { 1, 2, 4, 3 }) && restored.GetTasksByPriority(high.Id).Select(t => t.Number).SequenceEqual(new[] { 1, 2, 4, 3 }), "numbers priorities and ordering persist after restart");
+        Check(restored.Data.Projects.First(p => p.Id == high.Id).Tasks.First(t => t.Id == second.Id).CompletedUtc == now.AddMinutes(1), "priority ordering preserves completion metadata");
+
+        string before = new JavaScriptSerializer().Serialize(store.Data);
+        Throws(delegate { store.AddProject("非法", (TaskPriority)3, now); }, "invalid project priority");
+        Throws(delegate { store.AddTask(high.Id, "非法", (TaskPriority)(-1), now); }, "invalid task priority");
+        Throws(delegate { store.UpdateProject(low.Id, "不得改名", (TaskPriority)8); }, "invalid priority prevents partial project rename");
+        Throws(delegate { store.UpdateTask(high.Id, first.Id, "不得改名", (TaskPriority)8); }, "invalid priority prevents partial task rename");
+        Throws(delegate { store.UpdateProject(low.Id, " ", TaskPriority.Low); }, "invalid project name prevents priority change");
+        Throws(delegate { store.UpdateTask(high.Id, first.Id, " ", TaskPriority.Low); }, "invalid task title prevents priority change");
+        Check(new JavaScriptSerializer().Serialize(store.Data) == before, "invalid priority operations preserve names numbers priorities and counters");
+        CheckWriteFailure(store, delegate { store.AddProject("失败新增", TaskPriority.High, now); }, "priority project add restores number counter");
+        CheckWriteFailure(store, delegate { store.AddTask(high.Id, "失败新增", TaskPriority.Low, now); }, "priority task add restores number counter");
+        CheckWriteFailure(store, delegate { store.UpdateProject(low.Id, "失败编辑", TaskPriority.Low); }, "atomic project name and priority update failure");
+        CheckWriteFailure(store, delegate { store.UpdateTask(high.Id, first.Id, "失败编辑", TaskPriority.Low); }, "atomic task title and priority update failure");
+        store.DeleteProject(last.Id);
+        store.DeleteTask(high.Id, fourth.Id);
+        store = new DataStore(directory);
+        Check(store.AddProject("删除后新增", now).Number == 5, "deleting highest project number does not reuse it after restart");
+        Check(store.AddTask(high.Id, "删除后新增任务", now).Number == 5, "deleting highest task number does not reuse it after restart");
+        foreach (ProjectTask task in store.Data.Projects.First(p => p.Id == high.Id).Tasks.ToList()) store.DeleteTask(high.Id, task.Id);
+        store = new DataStore(directory);
+        Check(store.AddTask(high.Id, "清空后新增任务", now).Number == 6, "empty task list retains its high-water counter");
+        foreach (TaskProject project in store.Data.Projects.ToList()) store.DeleteProject(project.Id);
+        store = new DataStore(directory);
+        Check(store.AddProject("清空后新增项目", now).Number == 6, "empty project list retains its high-water counter");
+        store.Data.NextProjectNumber = Int32.MaxValue;
+        store.Save();
+        before = new JavaScriptSerializer().Serialize(store.Data);
+        Throws(delegate { store.AddProject("不可溢出", now); }, "project counter overflow is rejected");
+        Check(new JavaScriptSerializer().Serialize(store.Data) == before, "counter overflow does not mutate database");
+
+        CheckLegacyNumberMigration(root, now, false);
+        CheckLegacyNumberMigration(root, now, true);
+        CheckInvalidTaskFile(root, "negative-project-number", delegate(AppData data) { data.Projects[0].Number = -1; });
+        CheckInvalidTaskFile(root, "negative-task-number", delegate(AppData data) { data.Projects[0].Tasks[0].Number = -1; });
+        CheckInvalidTaskFile(root, "duplicate-project-number", delegate(AppData data) {
+            TaskProject original = data.Projects[0];
+            data.Projects.Add(new TaskProject { Id = "another", Name = "项目", Number = original.Number, CreatedUtc = original.CreatedUtc, Tasks = new List<ProjectTask>() });
+        });
+        CheckInvalidTaskFile(root, "duplicate-task-number", delegate(AppData data) {
+            ProjectTask original = data.Projects[0].Tasks[0];
+            data.Projects[0].Tasks.Add(new ProjectTask { Id = "another", Title = "任务", Number = original.Number, CreatedUtc = original.CreatedUtc });
+        });
+        CheckInvalidTaskFile(root, "invalid-project-priority", delegate(AppData data) { data.Projects[0].Priority = (TaskPriority)3; });
+        CheckInvalidTaskFile(root, "invalid-task-priority", delegate(AppData data) { data.Projects[0].Tasks[0].Priority = (TaskPriority)(-1); });
+        CheckInvalidTaskFile(root, "zero-project-counter", delegate(AppData data) { data.NextProjectNumber = 0; });
+        CheckInvalidTaskFile(root, "zero-task-counter", delegate(AppData data) { data.Projects[0].NextTaskNumber = 0; });
+        CheckInvalidTaskFile(root, "reused-project-counter", delegate(AppData data) { data.NextProjectNumber = data.Projects[0].Number; });
+        CheckInvalidTaskFile(root, "reused-task-counter", delegate(AppData data) { data.Projects[0].NextTaskNumber = data.Projects[0].Tasks[0].Number; });
+    }
+
+    private static void CheckLegacyNumberMigration(string root, DateTime now, bool explicitZero)
+    {
+        string directory = Path.Combine(root, explicitZero ? "legacy-zero-numbers" : "legacy-missing-numbers");
+        var store = new DataStore(directory);
+        TaskProject first = store.AddProject("列表第一个", TaskPriority.High, now.AddMinutes(1));
+        TaskProject second = store.AddProject("列表第二个", TaskPriority.Low, now);
+        store.AddTask(first.Id, "第一个任务", TaskPriority.Low, now.AddMinutes(3));
+        ProjectTask task = store.AddTask(first.Id, "第二个任务", TaskPriority.High, now.AddMinutes(2));
+        store.AddTask(second.Id, "另一个项目的任务", now);
+        store.SetTaskCompleted(first.Id, task.Id, true, now.AddMinutes(4));
+        store.StartActivity("迁移前计时", new List<string> { "学习" }, now);
+        store.Stop(now.AddMinutes(1));
+        store.StartActivity("迁移时仍在计时", new List<string> { "工作" }, now.AddMinutes(1));
+        var json = new JavaScriptSerializer();
+        var raw = json.Deserialize<Dictionary<string, object>>(File.ReadAllText(store.FilePath, Encoding.UTF8));
+        raw.Remove("NextProjectNumber");
+        foreach (Dictionary<string, object> project in ((System.Collections.IEnumerable)raw["Projects"]).Cast<Dictionary<string, object>>())
+        {
+            project.Remove("NextTaskNumber"); project.Remove("Priority");
+            if (explicitZero) project["Number"] = 0; else project.Remove("Number");
+            foreach (Dictionary<string, object> entry in ((System.Collections.IEnumerable)project["Tasks"]).Cast<Dictionary<string, object>>())
+            {
+                entry.Remove("Priority");
+                if (explicitZero) entry["Number"] = 0; else entry.Remove("Number");
+            }
+        }
+        string oldJson = json.Serialize(raw);
+        File.WriteAllText(store.FilePath, oldJson, new UTF8Encoding(false));
+        File.WriteAllText(store.FilePath + ".bak", oldJson, new UTF8Encoding(false));
+        var migrated = new DataStore(directory);
+        Check(migrated.RecoveryMessage == "" && migrated.Data.Projects.Select(p => p.Number).SequenceEqual(new[] { 1, 2 }), "old project numbers migrate in stored list order " + explicitZero);
+        Check(migrated.Data.Projects[0].Tasks.Select(t => t.Number).SequenceEqual(new[] { 1, 2 }) && migrated.Data.Projects[1].Tasks[0].Number == 1, "old task numbers migrate per project in list order " + explicitZero);
+        Check(migrated.Data.Projects.All(p => p.Priority == TaskPriority.Normal && p.Tasks.All(t => t.Priority == TaskPriority.Normal)), "missing priorities migrate to normal " + explicitZero);
+        Check(migrated.Data.NextProjectNumber == 3 && migrated.Data.Projects[0].NextTaskNumber == 3 && migrated.Data.Projects[1].NextTaskNumber == 2, "legacy counters migrate above assigned numbers " + explicitZero);
+        Check(migrated.Data.Projects[0].Tasks[1].IsCompleted && migrated.Data.Projects[0].Tasks[1].CompletedUtc == now.AddMinutes(4) && migrated.Data.Records.Count == 1 && migrated.Data.Running.EventName == "迁移时仍在计时", "number migration preserves task completion and both time recording states " + explicitZero);
+        migrated.Save();
+        var reloaded = new DataStore(directory);
+        Check(reloaded.AddProject("迁移后新项目", now).Number == 3 && reloaded.AddTask(first.Id, "迁移后新任务", now.AddMinutes(5)).Number == 3, "migrated counters persist across reload " + explicitZero);
+    }
+
     public static int Main(string[] args)
     {
         try
@@ -299,6 +419,7 @@ internal static class StorageTests
             activityTransaction.Stop(start.AddMinutes(5));
             Check(new DataStore(Path.Combine(root, "activity-transaction")).Data.Records[0].EventName == "成功重试", "free-text start retries after save failure");
             CheckProjects(root, start);
+            CheckTaskOrdering(root, start);
             Console.WriteLine("PASS: " + checks + " storage checks. Test data: " + root);
             return 0;
         }

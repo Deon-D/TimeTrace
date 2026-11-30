@@ -34,12 +34,17 @@ namespace TimeTrace
         public DateTime StartUtc;
     }
 
+    public enum TaskPriority { Low = 0, Normal = 1, High = 2 }
+
     public class TaskProject
     {
         public string Id;
         public string Name;
         public DateTime CreatedUtc;
         public List<ProjectTask> Tasks;
+        public int Number;
+        public TaskPriority Priority = TaskPriority.Normal;
+        public int NextTaskNumber = 1;
     }
 
     public class ProjectTask
@@ -49,6 +54,8 @@ namespace TimeTrace
         public DateTime CreatedUtc;
         public bool IsCompleted;
         public DateTime? CompletedUtc;
+        public int Number;
+        public TaskPriority Priority = TaskPriority.Normal;
     }
 
     public class AppData
@@ -61,6 +68,7 @@ namespace TimeTrace
         public List<string> PresetTags;
         // Missing in older JSON files; an explicit null is still invalid data.
         public List<TaskProject> Projects = new List<TaskProject>();
+        public int NextProjectNumber = 1;
     }
 
     public sealed class DataStore
@@ -141,9 +149,56 @@ namespace TimeTrace
 
         private AppData ReadData(string path)
         {
-            AppData result = serializer.Deserialize<AppData>(File.ReadAllText(path, Encoding.UTF8));
+            var raw = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(path, Encoding.UTF8));
+            AppData result = raw == null ? null : serializer.ConvertToType<AppData>(raw);
+            MigrateTaskNumbers(result, raw);
             Validate(result);
             return result;
+        }
+
+        private static void MigrateTaskNumbers(AppData data, Dictionary<string, object> raw)
+        {
+            if (data == null || data.Projects == null) return;
+            data.NextProjectNumber = MigrateNumbers(data.Projects.Where(p => p != null), p => p.Number,
+                (p, number) => p.Number = number, data.NextProjectNumber, !raw.ContainsKey("NextProjectNumber"), "项目");
+            object rawProjects;
+            var metadata = raw.TryGetValue("Projects", out rawProjects) && rawProjects is System.Collections.IEnumerable
+                ? ((System.Collections.IEnumerable)rawProjects).Cast<object>().ToList() : new List<object>();
+            for (int i = 0; i < data.Projects.Count; i++)
+            {
+                TaskProject project = data.Projects[i];
+                if (project == null || project.Tasks == null) continue;
+                var rawProject = i < metadata.Count ? metadata[i] as Dictionary<string, object> : null;
+                project.NextTaskNumber = MigrateNumbers(project.Tasks.Where(t => t != null), t => t.Number,
+                    (t, number) => t.Number = number, project.NextTaskNumber,
+                    rawProject == null || !rawProject.ContainsKey("NextTaskNumber"), "子任务");
+            }
+        }
+
+        private static int MigrateNumbers<T>(IEnumerable<T> items, Func<T, int> getNumber, Action<T, int> setNumber,
+            int next, bool counterMissing, string label)
+        {
+            List<T> values = items.ToList();
+            var used = new HashSet<int>();
+            int maximum = 0;
+            foreach (T item in values)
+            {
+                int number = getNumber(item);
+                if (number < 0 || (number > 0 && !used.Add(number)))
+                    throw new InvalidDataException(label + "编号无效或重复。");
+                maximum = Math.Max(maximum, number);
+            }
+            if (maximum == Int32.MaxValue) throw new InvalidDataException(label + "编号超出可用范围。");
+            if (counterMissing) next = maximum + 1;
+            if (next <= maximum || next < 1) throw new InvalidDataException(label + "编号计数器无效。");
+            // Only old zero/missing numbers are assigned. Existing numbers and
+            // gaps from deletions stay intact, independently of display order.
+            foreach (T item in values.Where(item => getNumber(item) == 0))
+            {
+                if (next == Int32.MaxValue) throw new InvalidDataException(label + "编号超出可用范围。");
+                setNumber(item, next++);
+            }
+            return next;
         }
 
         private static DateTime Utc(DateTime value)
@@ -199,26 +254,32 @@ namespace TimeTrace
                 running.StartUtc = Utc(running.StartUtc);
                 ValidateTagList(running.Tags, true);
             }
-            ValidateProjects(data.Projects);
+            ValidateProjects(data.Projects, data.NextProjectNumber);
         }
 
-        private static void ValidateProjects(List<TaskProject> projects)
+        private static void ValidateProjects(List<TaskProject> projects, int nextProjectNumber)
         {
             if (projects == null) throw new InvalidDataException("项目数据不完整。");
             var projectIds = new HashSet<string>(StringComparer.Ordinal);
             var taskIds = new HashSet<string>(StringComparer.Ordinal);
+            var projectNumbers = new HashSet<int>();
             foreach (TaskProject project in projects)
             {
                 if (project == null || String.IsNullOrWhiteSpace(project.Id) || !projectIds.Add(project.Id) ||
                     !IsValidTaskText(project.Name, 80) || project.Tasks == null || project.CreatedUtc == DateTime.MinValue)
                     throw new InvalidDataException("项目数据无效；项目名称应为 1 到 80 个字符。");
+                if (project.Number < 1 || !projectNumbers.Add(project.Number) || !IsValidPriority(project.Priority))
+                    throw new InvalidDataException("项目编号或优先级无效。");
                 project.CreatedUtc = Utc(project.CreatedUtc);
                 if (project.CreatedUtc == DateTime.MinValue) throw new InvalidDataException("项目创建时间无效。");
+                var taskNumbers = new HashSet<int>();
                 foreach (ProjectTask task in project.Tasks)
                 {
                     if (task == null || String.IsNullOrWhiteSpace(task.Id) || !taskIds.Add(task.Id) ||
                         !IsValidTaskText(task.Title, 160) || task.CreatedUtc == DateTime.MinValue)
                         throw new InvalidDataException("子任务数据无效；任务名称应为 1 到 160 个字符。");
+                    if (task.Number < 1 || !taskNumbers.Add(task.Number) || !IsValidPriority(task.Priority))
+                        throw new InvalidDataException("子任务编号或优先级无效。");
                     task.CreatedUtc = Utc(task.CreatedUtc);
                     if (task.CreatedUtc < project.CreatedUtc)
                         throw new InvalidDataException("任务创建时间不能早于项目创建时间。");
@@ -231,7 +292,27 @@ namespace TimeTrace
                             throw new InvalidDataException("任务完成时间不能早于创建时间。");
                     }
                 }
+                if (project.NextTaskNumber < 1 || taskNumbers.Any(number => number >= project.NextTaskNumber))
+                    throw new InvalidDataException("子任务编号计数器无效。");
             }
+            if (nextProjectNumber < 1 || projectNumbers.Any(number => number >= nextProjectNumber))
+                throw new InvalidDataException("项目编号计数器无效。");
+        }
+
+        private static bool IsValidPriority(TaskPriority priority)
+        {
+            return priority == TaskPriority.Low || priority == TaskPriority.Normal || priority == TaskPriority.High;
+        }
+
+        private static void CheckPriority(TaskPriority priority)
+        {
+            if (!IsValidPriority(priority)) throw new ArgumentException("请选择高、中或低优先级。", "priority");
+        }
+
+        private static void CheckNextNumber(int number)
+        {
+            if (number < 1 || number == Int32.MaxValue)
+                throw new InvalidOperationException("编号计数器无效或已用尽，无法新增项目或任务。");
         }
 
         private static bool IsValidTaskText(string text, int maximum)
@@ -352,24 +433,43 @@ namespace TimeTrace
 
         public TaskProject AddProject(string name, DateTime nowUtc)
         {
+            return AddProject(name, TaskPriority.Normal, nowUtc);
+        }
+
+        public TaskProject AddProject(string name, TaskPriority priority, DateTime nowUtc)
+        {
+            CheckPriority(priority);
+            CheckNextNumber(Data.NextProjectNumber);
+            int previousNext = Data.NextProjectNumber;
             var project = new TaskProject
             {
                 Id = Guid.NewGuid().ToString("N"), Name = TaskText(name, 80, "项目名称"),
-                CreatedUtc = TaskTime(nowUtc), Tasks = new List<ProjectTask>()
+                CreatedUtc = TaskTime(nowUtc), Tasks = new List<ProjectTask>(),
+                Number = previousNext, Priority = priority
             };
+            Data.NextProjectNumber++;
             Data.Projects.Add(project);
             try { Save(); }
-            catch { Data.Projects.Remove(project); throw; }
+            catch { Data.Projects.Remove(project); Data.NextProjectNumber = previousNext; throw; }
             return project;
         }
 
         public void RenameProject(string projectId, string name)
         {
+            UpdateProject(projectId, name, FindProject(projectId).Priority);
+        }
+
+        public void UpdateProject(string projectId, string name, TaskPriority priority)
+        {
             TaskProject project = FindProject(projectId);
+            string updatedName = TaskText(name, 80, "项目名称");
+            CheckPriority(priority);
             string previous = project.Name;
-            project.Name = TaskText(name, 80, "项目名称");
+            TaskPriority previousPriority = project.Priority;
+            project.Name = updatedName;
+            project.Priority = priority;
             try { Save(); }
-            catch { project.Name = previous; throw; }
+            catch { project.Name = previous; project.Priority = previousPriority; throw; }
         }
 
         public void DeleteProject(string projectId)
@@ -383,27 +483,55 @@ namespace TimeTrace
 
         public ProjectTask AddTask(string projectId, string title, DateTime nowUtc)
         {
+            return AddTask(projectId, title, TaskPriority.Normal, nowUtc);
+        }
+
+        public ProjectTask AddTask(string projectId, string title, TaskPriority priority, DateTime nowUtc)
+        {
             TaskProject project = FindProject(projectId);
+            CheckPriority(priority);
+            CheckNextNumber(project.NextTaskNumber);
+            int previousNext = project.NextTaskNumber;
             var task = new ProjectTask
             {
                 Id = Guid.NewGuid().ToString("N"), Title = TaskText(title, 160, "任务名称"),
-                CreatedUtc = TaskTime(nowUtc)
+                CreatedUtc = TaskTime(nowUtc), Number = previousNext, Priority = priority
             };
             if (task.CreatedUtc < project.CreatedUtc)
                 throw new ArgumentException("系统时间早于项目创建时间，请检查系统时钟后重试。");
+            project.NextTaskNumber++;
             project.Tasks.Add(task);
             try { Save(); }
-            catch { project.Tasks.Remove(task); throw; }
+            catch { project.Tasks.Remove(task); project.NextTaskNumber = previousNext; throw; }
             return task;
         }
 
         public void RenameTask(string projectId, string taskId, string title)
         {
+            UpdateTask(projectId, taskId, title, FindTask(FindProject(projectId), taskId).Priority);
+        }
+
+        public void UpdateTask(string projectId, string taskId, string title, TaskPriority priority)
+        {
             ProjectTask task = FindTask(FindProject(projectId), taskId);
+            string updatedTitle = TaskText(title, 160, "任务名称");
+            CheckPriority(priority);
             string previous = task.Title;
-            task.Title = TaskText(title, 160, "任务名称");
+            TaskPriority previousPriority = task.Priority;
+            task.Title = updatedTitle;
+            task.Priority = priority;
             try { Save(); }
-            catch { task.Title = previous; throw; }
+            catch { task.Title = previous; task.Priority = previousPriority; throw; }
+        }
+
+        public List<TaskProject> GetProjectsByPriority()
+        {
+            return Data.Projects.OrderByDescending(p => p.Priority).ThenBy(p => p.Number).ToList();
+        }
+
+        public List<ProjectTask> GetTasksByPriority(string projectId)
+        {
+            return FindProject(projectId).Tasks.OrderByDescending(t => t.Priority).ThenBy(t => t.Number).ToList();
         }
 
         public void SetTaskCompleted(string projectId, string taskId, bool completed, DateTime nowUtc)
