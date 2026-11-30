@@ -49,6 +49,7 @@ namespace TimeTrace
             AutoScaleDimensions = new SizeF(96F, 96F); AutoScaleMode = AutoScaleMode.Dpi;
             ClientSize = new Size(760, 740); MinimumSize = new Size(680, 680); MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen; BackColor = Theme.Background; KeyPreview = true;
+            TopMost = store.Data.AlwaysOnTop;
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             BuildLayout();
             lifetime = new WindowLifetime(this, store, StopRecording, true);
@@ -166,10 +167,27 @@ namespace TimeTrace
                 try { Process.Start("explorer.exe", "\"" + Path.GetDirectoryName(store.FilePath) + "\""); } catch (Exception ex) { ShowError(ex); }
             });
             menu.Items.Add(new ToolStripSeparator());
+            ToolStripMenuItem alwaysOnTop = new ToolStripMenuItem("窗口置顶") { Checked = store.Data.AlwaysOnTop, AccessibleName = "窗口置顶" };
+            alwaysOnTop.Click += delegate
+            {
+                bool enabled = !store.Data.AlwaysOnTop;
+                try
+                {
+                    store.SetAlwaysOnTop(enabled);
+                    TopMost = enabled;
+                    alwaysOnTop.Checked = enabled;
+                }
+                catch (Exception ex)
+                {
+                    alwaysOnTop.Checked = store.Data.AlwaysOnTop;
+                    ShowError(ex);
+                }
+            };
+            menu.Items.Add(alwaysOnTop);
             ToolStripMenuItem trayMode = new ToolStripMenuItem("关闭时收起到系统托盘") { CheckOnClick = true };
             trayMode.CheckedChanged += delegate { lifetime.CloseToTray = trayMode.Checked; }; menu.Items.Add(trayMode);
             ToolStripMenuItem quit = new ToolStripMenuItem("退出应用"); quit.Click += delegate { lifetime.ExitApplication(); }; menu.Items.Add(quit);
-            menu.Opening += delegate { trayMode.Checked = lifetime.CloseToTray; quit.Text = store.Data.Running == null ? "退出应用" : "结束记录并退出"; };
+            menu.Opening += delegate { alwaysOnTop.Checked = store.Data.AlwaysOnTop; trayMode.Checked = lifetime.CloseToTray; quit.Text = store.Data.Running == null ? "退出应用" : "结束记录并退出"; };
         }
         private void RefreshSuggestions()
         {

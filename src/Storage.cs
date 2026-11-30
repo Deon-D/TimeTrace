@@ -45,6 +45,7 @@ namespace TimeTrace
         public int Number;
         public TaskPriority Priority = TaskPriority.Normal;
         public int NextTaskNumber = 1;
+        public DateTime? DueUtc;
     }
 
     public class ProjectTask
@@ -56,6 +57,7 @@ namespace TimeTrace
         public DateTime? CompletedUtc;
         public int Number;
         public TaskPriority Priority = TaskPriority.Normal;
+        public DateTime? DueUtc;
     }
 
     public class AppData
@@ -69,6 +71,7 @@ namespace TimeTrace
         // Missing in older JSON files; an explicit null is still invalid data.
         public List<TaskProject> Projects = new List<TaskProject>();
         public int NextProjectNumber = 1;
+        public bool AlwaysOnTop;
     }
 
     public sealed class DataStore
@@ -272,6 +275,7 @@ namespace TimeTrace
                     throw new InvalidDataException("项目编号或优先级无效。");
                 project.CreatedUtc = Utc(project.CreatedUtc);
                 if (project.CreatedUtc == DateTime.MinValue) throw new InvalidDataException("项目创建时间无效。");
+                project.DueUtc = DueTime(project.DueUtc);
                 var taskNumbers = new HashSet<int>();
                 foreach (ProjectTask task in project.Tasks)
                 {
@@ -281,6 +285,7 @@ namespace TimeTrace
                     if (task.Number < 1 || !taskNumbers.Add(task.Number) || !IsValidPriority(task.Priority))
                         throw new InvalidDataException("子任务编号或优先级无效。");
                     task.CreatedUtc = Utc(task.CreatedUtc);
+                    task.DueUtc = DueTime(task.DueUtc);
                     if (task.CreatedUtc < project.CreatedUtc)
                         throw new InvalidDataException("任务创建时间不能早于项目创建时间。");
                     if (task.IsCompleted != task.CompletedUtc.HasValue)
@@ -336,6 +341,15 @@ namespace TimeTrace
             DateTime result = Utc(nowUtc);
             if (result == DateTime.MinValue) throw new ArgumentException("创建或完成时间无效。");
             return result;
+        }
+
+        private static DateTime? DueTime(DateTime? value)
+        {
+            if (!value.HasValue) return null;
+            if (value.Value == DateTime.MinValue) throw new ArgumentException("计划完成时间无效。");
+            DateTime due = Utc(value.Value);
+            if (due == DateTime.MinValue) throw new ArgumentException("计划完成时间无效。");
+            return due;
         }
 
         private static void ValidateTagList(List<string> tags, bool limitCount)
@@ -431,12 +445,26 @@ namespace TimeTrace
             catch { Data.PresetTags = previous; throw; }
         }
 
+        public void SetAlwaysOnTop(bool enabled)
+        {
+            if (Data.AlwaysOnTop == enabled) return;
+            bool previous = Data.AlwaysOnTop;
+            Data.AlwaysOnTop = enabled;
+            try { Save(); }
+            catch { Data.AlwaysOnTop = previous; throw; }
+        }
+
         public TaskProject AddProject(string name, DateTime nowUtc)
         {
             return AddProject(name, TaskPriority.Normal, nowUtc);
         }
 
         public TaskProject AddProject(string name, TaskPriority priority, DateTime nowUtc)
+        {
+            return AddProject(name, priority, null, nowUtc);
+        }
+
+        public TaskProject AddProject(string name, TaskPriority priority, DateTime? dueUtc, DateTime nowUtc)
         {
             CheckPriority(priority);
             CheckNextNumber(Data.NextProjectNumber);
@@ -445,7 +473,7 @@ namespace TimeTrace
             {
                 Id = Guid.NewGuid().ToString("N"), Name = TaskText(name, 80, "项目名称"),
                 CreatedUtc = TaskTime(nowUtc), Tasks = new List<ProjectTask>(),
-                Number = previousNext, Priority = priority
+                Number = previousNext, Priority = priority, DueUtc = DueTime(dueUtc)
             };
             Data.NextProjectNumber++;
             Data.Projects.Add(project);
@@ -461,15 +489,23 @@ namespace TimeTrace
 
         public void UpdateProject(string projectId, string name, TaskPriority priority)
         {
+            UpdateProject(projectId, name, priority, FindProject(projectId).DueUtc);
+        }
+
+        public void UpdateProject(string projectId, string name, TaskPriority priority, DateTime? dueUtc)
+        {
             TaskProject project = FindProject(projectId);
             string updatedName = TaskText(name, 80, "项目名称");
             CheckPriority(priority);
+            DateTime? updatedDue = DueTime(dueUtc);
             string previous = project.Name;
             TaskPriority previousPriority = project.Priority;
+            DateTime? previousDue = project.DueUtc;
             project.Name = updatedName;
             project.Priority = priority;
+            project.DueUtc = updatedDue;
             try { Save(); }
-            catch { project.Name = previous; project.Priority = previousPriority; throw; }
+            catch { project.Name = previous; project.Priority = previousPriority; project.DueUtc = previousDue; throw; }
         }
 
         public void DeleteProject(string projectId)
@@ -488,6 +524,11 @@ namespace TimeTrace
 
         public ProjectTask AddTask(string projectId, string title, TaskPriority priority, DateTime nowUtc)
         {
+            return AddTask(projectId, title, priority, null, nowUtc);
+        }
+
+        public ProjectTask AddTask(string projectId, string title, TaskPriority priority, DateTime? dueUtc, DateTime nowUtc)
+        {
             TaskProject project = FindProject(projectId);
             CheckPriority(priority);
             CheckNextNumber(project.NextTaskNumber);
@@ -495,7 +536,7 @@ namespace TimeTrace
             var task = new ProjectTask
             {
                 Id = Guid.NewGuid().ToString("N"), Title = TaskText(title, 160, "任务名称"),
-                CreatedUtc = TaskTime(nowUtc), Number = previousNext, Priority = priority
+                CreatedUtc = TaskTime(nowUtc), Number = previousNext, Priority = priority, DueUtc = DueTime(dueUtc)
             };
             if (task.CreatedUtc < project.CreatedUtc)
                 throw new ArgumentException("系统时间早于项目创建时间，请检查系统时钟后重试。");
@@ -513,15 +554,34 @@ namespace TimeTrace
 
         public void UpdateTask(string projectId, string taskId, string title, TaskPriority priority)
         {
+            UpdateTask(projectId, taskId, title, priority, FindTask(FindProject(projectId), taskId).DueUtc);
+        }
+
+        public void UpdateTask(string projectId, string taskId, string title, TaskPriority priority, DateTime? dueUtc)
+        {
             ProjectTask task = FindTask(FindProject(projectId), taskId);
             string updatedTitle = TaskText(title, 160, "任务名称");
             CheckPriority(priority);
+            DateTime? updatedDue = DueTime(dueUtc);
             string previous = task.Title;
             TaskPriority previousPriority = task.Priority;
+            DateTime? previousDue = task.DueUtc;
             task.Title = updatedTitle;
             task.Priority = priority;
+            task.DueUtc = updatedDue;
             try { Save(); }
-            catch { task.Title = previous; task.Priority = previousPriority; throw; }
+            catch { task.Title = previous; task.Priority = previousPriority; task.DueUtc = previousDue; throw; }
+        }
+
+        public static bool IsTaskOverdue(ProjectTask task, DateTime nowUtc)
+        {
+            return task != null && task.DueUtc.HasValue && !task.IsCompleted && Utc(task.DueUtc.Value) < Utc(nowUtc);
+        }
+
+        public static bool IsProjectOverdue(TaskProject project, DateTime nowUtc)
+        {
+            if (project == null || !project.DueUtc.HasValue || Utc(project.DueUtc.Value) >= Utc(nowUtc)) return false;
+            return project.Tasks == null || project.Tasks.Count == 0 || project.Tasks.Any(task => task == null || !task.IsCompleted);
         }
 
         public List<TaskProject> GetProjectsByPriority()

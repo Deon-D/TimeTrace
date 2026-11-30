@@ -270,6 +270,94 @@ internal static class StorageTests
         Check(reloaded.AddProject("迁移后新项目", now).Number == 3 && reloaded.AddTask(first.Id, "迁移后新任务", now.AddMinutes(5)).Number == 3, "migrated counters persist across reload " + explicitZero);
     }
 
+    private static void CheckPlanningAndWindowSettings(string root, DateTime now)
+    {
+        string directory = Path.Combine(root, "planning-and-window");
+        var store = new DataStore(directory);
+        Check(!store.Data.AlwaysOnTop, "new database starts without always-on-top");
+        DateTime localDue = now.AddMinutes(10).ToLocalTime();
+        DateTime utcDue = localDue.ToUniversalTime();
+        TaskProject project = store.AddProject("计划项目", TaskPriority.High, localDue, now);
+        ProjectTask task = store.AddTask(project.Id, "计划任务", TaskPriority.Low, localDue, now);
+        Check(project.DueUtc == utcDue && project.DueUtc.Value.Kind == DateTimeKind.Utc && task.DueUtc == utcDue && task.DueUtc.Value.Kind == DateTimeKind.Utc, "local project and task deadlines normalize to UTC");
+        Check(!DataStore.IsTaskOverdue(task, utcDue.AddTicks(-1)) && !DataStore.IsTaskOverdue(task, utcDue) && DataStore.IsTaskOverdue(task, utcDue.AddTicks(1)), "task deadline uses strict earlier-than boundary");
+        Check(!DataStore.IsProjectOverdue(project, utcDue) && DataStore.IsProjectOverdue(project, utcDue.AddTicks(1)), "project deadline uses strict earlier-than boundary");
+        Check(DataStore.IsTaskOverdue(task, utcDue.AddMinutes(1).ToLocalTime()) && DataStore.IsProjectOverdue(project, utcDue.AddMinutes(1).ToLocalTime()), "overdue comparison accepts local current time");
+        store.SetTaskCompleted(project.Id, task.Id, true, utcDue.AddMinutes(1));
+        Check(!DataStore.IsTaskOverdue(task, utcDue.AddMinutes(2)) && !DataStore.IsProjectOverdue(project, utcDue.AddMinutes(2)), "completed task and nonempty fully completed project are not overdue");
+        store.SetTaskCompleted(project.Id, task.Id, false, utcDue.AddMinutes(2));
+        Check(DataStore.IsTaskOverdue(task, utcDue.AddMinutes(2)) && DataStore.IsProjectOverdue(project, utcDue.AddMinutes(2)), "reopening a task restores overdue state for task and project");
+        store.SetTaskCompleted(project.Id, task.Id, true, utcDue.AddMinutes(3));
+        ProjectTask unplanned = store.AddTask(project.Id, "无期限任务", now);
+        Check(unplanned.DueUtc == null && !DataStore.IsTaskOverdue(unplanned, utcDue.AddYears(1)) && DataStore.IsProjectOverdue(project, utcDue.AddMinutes(4)), "task without deadline stays non-overdue while incomplete project remains overdue");
+        TaskProject undated = store.AddProject("无期限项目", now);
+        Check(undated.DueUtc == null && !DataStore.IsProjectOverdue(undated, utcDue.AddYears(1)), "legacy add API creates project without deadline");
+        TaskProject empty = store.AddProject("空项目", TaskPriority.Normal, now.AddMinutes(-1), now);
+        ProjectTask oldDeadline = store.AddTask(empty.Id, "过去的计划时间", TaskPriority.Normal, now.AddMinutes(-1), now);
+        Check(DataStore.IsTaskOverdue(oldDeadline, now) && DataStore.IsProjectOverdue(empty, now), "past deadlines before creation are allowed and overdue");
+        store.DeleteTask(empty.Id, oldDeadline.Id);
+        Check(DataStore.IsProjectOverdue(empty, now), "empty project is incomplete for overdue calculation");
+
+        store.UpdateProject(project.Id, "已改项目", TaskPriority.Low);
+        store.UpdateTask(project.Id, task.Id, "已改任务", TaskPriority.High);
+        store.RenameProject(project.Id, "只重命名项目");
+        store.RenameTask(project.Id, task.Id, "只重命名任务");
+        Check(project.DueUtc == utcDue && task.DueUtc == utcDue, "legacy update and rename APIs preserve deadlines");
+        store.UpdateProject(project.Id, "调整计划", TaskPriority.High, localDue.AddMinutes(20));
+        store.UpdateTask(project.Id, task.Id, "调整计划任务", TaskPriority.Low, localDue.AddMinutes(20));
+        Check(project.DueUtc == utcDue.AddMinutes(20) && task.DueUtc == utcDue.AddMinutes(20), "editing deadlines normalizes local input");
+        store.SetAlwaysOnTop(true);
+        var reloaded = new DataStore(directory);
+        Check(reloaded.Data.AlwaysOnTop && reloaded.Data.Projects.First(p => p.Id == project.Id).DueUtc == utcDue.AddMinutes(20) && reloaded.Data.Projects.First(p => p.Id == project.Id).Tasks.First(t => t.Id == task.Id).DueUtc == utcDue.AddMinutes(20), "deadlines and always-on-top survive restart");
+
+        string before = new JavaScriptSerializer().Serialize(store.Data);
+        Throws(delegate { store.AddProject("非法时间", TaskPriority.Normal, DateTime.MinValue, now); }, "invalid project deadline");
+        Throws(delegate { store.AddTask(project.Id, "非法时间", TaskPriority.Normal, DateTime.MinValue, now); }, "invalid task deadline");
+        Throws(delegate { store.UpdateProject(project.Id, "不能部分修改", TaskPriority.Low, DateTime.MinValue); }, "invalid project deadline prevents partial edit");
+        Throws(delegate { store.UpdateTask(project.Id, task.Id, "不能部分修改", TaskPriority.High, DateTime.MinValue); }, "invalid task deadline prevents partial edit");
+        Check(new JavaScriptSerializer().Serialize(store.Data) == before, "invalid deadlines leave names priorities deadlines and number counters intact");
+        store.StartActivity("设置期间计时", new List<string> { "工作" }, now);
+        CheckWriteFailure(store, delegate { store.AddProject("失败计划项目", TaskPriority.Low, utcDue, now); }, "dated project add rollback");
+        CheckWriteFailure(store, delegate { store.AddTask(project.Id, "失败计划任务", TaskPriority.High, utcDue, now); }, "dated task add rollback");
+        CheckWriteFailure(store, delegate { store.UpdateProject(project.Id, "失败计划编辑", TaskPriority.Low, utcDue.AddDays(1)); }, "deadline project atomic edit rollback");
+        CheckWriteFailure(store, delegate { store.UpdateTask(project.Id, task.Id, "失败计划编辑", TaskPriority.High, utcDue.AddDays(1)); }, "deadline task atomic edit rollback");
+        CheckWriteFailure(store, delegate { store.SetAlwaysOnTop(false); }, "disable always-on-top rollback");
+        store.SetAlwaysOnTop(false);
+        CheckWriteFailure(store, delegate { store.SetAlwaysOnTop(true); }, "enable always-on-top rollback");
+        store.UpdateProject(project.Id, "移除项目期限", TaskPriority.Normal, null);
+        store.UpdateTask(project.Id, task.Id, "移除任务期限", TaskPriority.Normal, null);
+        reloaded = new DataStore(directory);
+        Check(reloaded.Data.Projects.First(p => p.Id == project.Id).DueUtc == null && reloaded.Data.Projects.First(p => p.Id == project.Id).Tasks.First(t => t.Id == task.Id).DueUtc == null && !reloaded.Data.AlwaysOnTop, "cleared deadlines and disabled always-on-top persist");
+        Check(reloaded.Data.Running != null && reloaded.Data.Running.EventName == "设置期间计时", "deadline and window preference changes preserve active time recording");
+
+        string legacyDirectory = Path.Combine(root, "legacy-planning");
+        var legacy = new DataStore(legacyDirectory);
+        TaskProject legacyProject = legacy.AddProject("旧项目", TaskPriority.High, utcDue, now);
+        ProjectTask legacyTask = legacy.AddTask(legacyProject.Id, "旧任务", TaskPriority.Low, utcDue, now);
+        legacy.SetTaskCompleted(legacyProject.Id, legacyTask.Id, true, now.AddMinutes(1));
+        legacy.SetAlwaysOnTop(true);
+        legacy.StartActivity("旧版计时", null, now);
+        var json = new JavaScriptSerializer();
+        var raw = json.Deserialize<Dictionary<string, object>>(File.ReadAllText(legacy.FilePath, Encoding.UTF8));
+        raw.Remove("AlwaysOnTop");
+        foreach (Dictionary<string, object> item in ((System.Collections.IEnumerable)raw["Projects"]).Cast<Dictionary<string, object>>())
+        {
+            item.Remove("DueUtc");
+            foreach (Dictionary<string, object> entry in ((System.Collections.IEnumerable)item["Tasks"]).Cast<Dictionary<string, object>>()) entry.Remove("DueUtc");
+        }
+        string oldJson = json.Serialize(raw);
+        File.WriteAllText(legacy.FilePath, oldJson, new UTF8Encoding(false));
+        File.WriteAllText(legacy.FilePath + ".bak", oldJson, new UTF8Encoding(false));
+        var migrated = new DataStore(legacyDirectory);
+        Check(migrated.RecoveryMessage == "" && !migrated.Data.AlwaysOnTop && migrated.Data.Projects[0].DueUtc == null && migrated.Data.Projects[0].Tasks[0].DueUtc == null, "older files default missing deadlines to null and window preference to false");
+        Check(migrated.Data.Projects[0].Number == 1 && migrated.Data.Projects[0].Priority == TaskPriority.High && migrated.Data.Projects[0].Tasks[0].IsCompleted && migrated.Data.Projects[0].Tasks[0].CompletedUtc == now.AddMinutes(1) && migrated.Data.Running.EventName == "旧版计时", "planning migration preserves stable numbers priority completion and active timer");
+        migrated.SetAlwaysOnTop(true);
+        migrated.UpdateProject(legacyProject.Id, "迁移后设置期限", TaskPriority.High, utcDue);
+        Check(new DataStore(legacyDirectory).Data.AlwaysOnTop && new DataStore(legacyDirectory).Data.Projects[0].DueUtc == utcDue, "planning fields persist after legacy migration");
+        CheckInvalidTaskFile(root, "invalid-project-deadline", delegate(AppData data) { data.Projects[0].DueUtc = DateTime.MinValue; });
+        CheckInvalidTaskFile(root, "invalid-task-deadline", delegate(AppData data) { data.Projects[0].Tasks[0].DueUtc = DateTime.MinValue; });
+    }
+
     public static int Main(string[] args)
     {
         try
@@ -420,6 +508,7 @@ internal static class StorageTests
             Check(new DataStore(Path.Combine(root, "activity-transaction")).Data.Records[0].EventName == "成功重试", "free-text start retries after save failure");
             CheckProjects(root, start);
             CheckTaskOrdering(root, start);
+            CheckPlanningAndWindowSettings(root, start);
             Console.WriteLine("PASS: " + checks + " storage checks. Test data: " + root);
             return 0;
         }

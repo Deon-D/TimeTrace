@@ -13,6 +13,7 @@ namespace TimeTrace
         private readonly HashSet<string> collapsed = new HashSet<string>();
         private readonly Label summary = Theme.Label("", 9, Theme.Muted, false);
         private readonly ActionButton[] filters = new ActionButton[3];
+        private readonly Timer deadlineTimer = new Timer();
         private int filter;
         private bool refreshing;
 
@@ -26,6 +27,10 @@ namespace TimeTrace
             BackColor = Theme.Background;
             Margin = Padding.Empty;
             BuildLayout();
+            deadlineTimer.Interval = 1000;
+            deadlineTimer.Tick += delegate { if (Visible) RefreshDeadlines(); };
+            VisibleChanged += delegate { if (Visible) RefreshDeadlines(); };
+            deadlineTimer.Start();
             ResumeLayout(true);
         }
 
@@ -88,7 +93,7 @@ namespace TimeTrace
             rows.AccessibleName = "项目与子任务两级列表";
             rows.SizeChanged += delegate { SizeRows(); };
             root.Controls.Add(rows, 0, 2);
-            Label hint = Theme.Label("双击编辑 · 高 → 中 → 低排序 · 编号保持不变", 8, Theme.Muted, false);
+            Label hint = Theme.Label("高 → 中 → 低排序 · 编号保持不变", 8, Theme.Muted, false);
             root.Controls.Add(hint, 0, 3);
         }
 
@@ -180,11 +185,23 @@ namespace TimeTrace
             foreach (Control row in rows.Controls) row.Width = width;
         }
 
+        private void RefreshDeadlines()
+        {
+            DateTime nowUtc = DateTime.UtcNow;
+            foreach (HierarchyRow row in rows.Controls.OfType<HierarchyRow>()) row.RefreshDeadline(nowUtc);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) deadlineTimer.Dispose();
+            base.Dispose(disposing);
+        }
+
         private void AddProject()
         {
             string createdId = null;
-            using (HierarchyEditDialog dialog = new HierarchyEditDialog("新建项目", "项目名称", "", 80, TaskPriority.Normal,
-                delegate(string name, TaskPriority priority) { createdId = store.AddProject(name, priority, DateTime.UtcNow).Id; }))
+            using (HierarchyEditDialog dialog = new HierarchyEditDialog("新建项目", "项目名称", "", 80, TaskPriority.Normal, null,
+                delegate(string name, TaskPriority priority, DateTime? dueUtc) { createdId = store.AddProject(name, priority, dueUtc, DateTime.UtcNow).Id; }))
                 if (dialog.ShowDialog(FindForm()) == DialogResult.OK)
                 {
                     collapsed.Remove(createdId);
@@ -197,8 +214,8 @@ namespace TimeTrace
         {
             TaskProject project = store.Data.Projects.FirstOrDefault(p => p.Id == projectId);
             if (project == null) { RefreshView(); return; }
-            using (HierarchyEditDialog dialog = new HierarchyEditDialog("添加子任务 · 项目 " + project.Number, "子任务名称", "", 160, TaskPriority.Normal,
-                delegate(string title, TaskPriority priority) { store.AddTask(projectId, title, priority, DateTime.UtcNow); }))
+            using (HierarchyEditDialog dialog = new HierarchyEditDialog("添加子任务 · 项目 " + project.Number, "子任务名称", "", 160, TaskPriority.Normal, null,
+                delegate(string title, TaskPriority priority, DateTime? dueUtc) { store.AddTask(projectId, title, priority, dueUtc, DateTime.UtcNow); }))
                 if (dialog.ShowDialog(FindForm()) == DialogResult.OK)
                 {
                     collapsed.Remove(projectId);
@@ -211,8 +228,8 @@ namespace TimeTrace
         {
             TaskProject project = store.Data.Projects.FirstOrDefault(p => p.Id == projectId);
             if (project == null) { RefreshView(); return; }
-            using (HierarchyEditDialog dialog = new HierarchyEditDialog("编辑项目 " + project.Number, "项目名称", project.Name, 80, project.Priority,
-                delegate(string name, TaskPriority priority) { store.UpdateProject(projectId, name, priority); }))
+            using (HierarchyEditDialog dialog = new HierarchyEditDialog("编辑项目 " + project.Number, "项目名称", project.Name, 80, project.Priority, project.DueUtc,
+                delegate(string name, TaskPriority priority, DateTime? dueUtc) { store.UpdateProject(projectId, name, priority, dueUtc); }))
                 if (dialog.ShowDialog(FindForm()) == DialogResult.OK) RefreshView();
         }
 
@@ -221,8 +238,8 @@ namespace TimeTrace
             TaskProject project = store.Data.Projects.FirstOrDefault(p => p.Id == projectId);
             ProjectTask task = project == null ? null : project.Tasks.FirstOrDefault(t => t.Id == taskId);
             if (task == null) { RefreshView(); return; }
-            using (HierarchyEditDialog dialog = new HierarchyEditDialog("编辑子任务 " + project.Number + "." + task.Number, "子任务名称", task.Title, 160, task.Priority,
-                delegate(string title, TaskPriority priority) { store.UpdateTask(projectId, taskId, title, priority); }))
+            using (HierarchyEditDialog dialog = new HierarchyEditDialog("编辑子任务 " + project.Number + "." + task.Number, "子任务名称", task.Title, 160, task.Priority, task.DueUtc,
+                delegate(string title, TaskPriority priority, DateTime? dueUtc) { store.UpdateTask(projectId, taskId, title, priority, dueUtc); }))
                 if (dialog.ShowDialog(FindForm()) == DialogResult.OK) RefreshView();
         }
 
@@ -264,6 +281,8 @@ namespace TimeTrace
         private readonly float scale;
         private readonly bool isProject;
         private readonly double progress;
+        private readonly TaskProject project;
+        private readonly ProjectTask task;
         public event EventHandler EditRequested;
         public event EventHandler AddRequested;
         public event EventHandler DeleteRequested;
@@ -273,13 +292,15 @@ namespace TimeTrace
 
         public HierarchyRow(TaskProject project, ProjectTask task, bool expanded, float dpiScale)
         {
+            this.project = project;
+            this.task = task;
             scale = dpiScale;
             isProject = task == null;
             DoubleBuffered = true;
             TabStop = true;
             Margin = Padding.Empty;
             BackColor = isProject ? Color.FromArgb(245, 245, 250) : Color.White;
-            Height = Px(isProject ? 60 : 66);
+            Height = Px(isProject && !project.DueUtc.HasValue ? 60 : 66);
             int done = project.Tasks.Count(t => t.IsCompleted);
             progress = project.Tasks.Count == 0 ? 0 : (double)done / project.Tasks.Count;
             number.Text = isProject ? project.Number.ToString() : project.Number + "." + task.Number;
@@ -308,10 +329,8 @@ namespace TimeTrace
             state.TextAlign = ContentAlignment.MiddleRight;
             state.AutoEllipsis = true;
             state.Text = isProject ? (project.Tasks.Count == 0 ? "暂无任务" : done + " / " + project.Tasks.Count + " · " + (int)(progress * 100) + "%") : (task.IsCompleted ? "已完成" : "未完成");
-            if (!isProject) subtitle.Text = task.IsCompleted && task.CompletedUtc.HasValue ? "完成于 " + task.CompletedUtc.Value.ToLocalTime().ToString("MM-dd HH:mm") : "双击编辑名称与优先级";
-            AccessibleName = (isProject ? "项目 " : "子任务 ") + number.Text + " " + title.Text + "，" + priority.Text + "优先级，" + state.Text;
             hints.SetToolTip(title, title.Text);
-            hints.SetToolTip(priority, "双击编辑优先级");
+            hints.SetToolTip(priority, "优先级：" + priority.Text);
             hints.SetToolTip(number, number.Text);
             foreach (Control editable in new Control[] { number, title, subtitle, priority, state })
             {
@@ -334,11 +353,25 @@ namespace TimeTrace
             more.Click += delegate { menu.Show(more, new Point(0, more.Height)); };
             Controls.Add(more);
             menu.Font = Theme.Font(9, false);
-            menu.Items.Add("编辑名称与优先级", null, delegate { RequestEdit(); });
+            menu.Items.Add("编辑…", null, delegate { RequestEdit(); });
             if (isProject) menu.Items.Add("添加子任务", null, delegate { if (AddRequested != null) AddRequested(this, EventArgs.Empty); });
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(isProject ? "删除项目…" : "删除子任务…", null, delegate { if (DeleteRequested != null) DeleteRequested(this, EventArgs.Empty); });
+            RefreshDeadline(DateTime.UtcNow);
             LayoutChildren();
+        }
+
+        public void RefreshDeadline(DateTime nowUtc)
+        {
+            DateTime? dueUtc = isProject ? project.DueUtc : task.DueUtc;
+            bool overdue = isProject ? DataStore.IsProjectOverdue(project, nowUtc) : DataStore.IsTaskOverdue(task, nowUtc);
+            title.ForeColor = overdue ? Color.FromArgb(196, 52, 52) : !isProject && task.IsCompleted ? Theme.Muted : Theme.Ink;
+            subtitle.Text = dueUtc.HasValue ? "计划 " + dueUtc.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm") :
+                !isProject && task.CompletedUtc.HasValue ? "完成于 " + task.CompletedUtc.Value.ToLocalTime().ToString("MM-dd HH:mm") : "";
+            subtitle.ForeColor = overdue ? Color.FromArgb(196, 52, 52) : Theme.Muted;
+            AccessibleName = (isProject ? "项目 " : "子任务 ") + number.Text + " " + title.Text + "，" + priority.Text + "优先级，" + state.Text +
+                (dueUtc.HasValue ? "，" + subtitle.Text : "") + (overdue ? "，已超期" : "");
+            hints.SetToolTip(subtitle, subtitle.Text + (overdue ? " · 已超期" : ""));
         }
 
         private int Px(int value) { return (int)Math.Round(value * scale); }
@@ -350,8 +383,8 @@ namespace TimeTrace
             check.SetBounds(Px(34), Px(14), Px(24), Px(28));
             number.SetBounds(Px(isProject ? 38 : 66), Px(12), Px(65), Px(27));
             int left = Px(isProject ? 106 : 140);
-            title.SetBounds(left, Px(isProject ? 12 : 7), Math.Max(Px(40), Width - left - Px(220)), Px(28));
-            subtitle.SetBounds(left, Px(37), Math.Max(Px(40), Width - left - Px(220)), Px(21));
+            title.SetBounds(left, Px(subtitle.Text.Length == 0 ? 16 : 7), Math.Max(Px(40), Width - left - Px(220)), Px(28));
+            subtitle.SetBounds(left, Px(35), Math.Max(Px(40), Width - left - Px(220)), Px(21));
             priority.SetBounds(Math.Max(left, Width - Px(205)), Px(15), Px(49), Px(25));
             state.SetBounds(Math.Max(left, Width - Px(147)), Px(11), Px(105), Px(28));
             more.SetBounds(Math.Max(0, Width - Px(34)), Px(12), Px(29), Px(28));
@@ -392,22 +425,22 @@ namespace TimeTrace
 
     internal sealed class HierarchyEditDialog : Form
     {
-        public HierarchyEditDialog(string title, string fieldName, string initial, int maximum, TaskPriority initialPriority, Action<string, TaskPriority> saveValue)
+        public HierarchyEditDialog(string title, string fieldName, string initial, int maximum, TaskPriority initialPriority, DateTime? initialDueUtc, Action<string, TaskPriority, DateTime?> saveValue)
         {
             SuspendLayout();
             Text = title;
             Font = Theme.Font(9, false);
             AutoScaleDimensions = new SizeF(96, 96);
             AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(460, 286);
+            ClientSize = new Size(480, 350);
             BackColor = Theme.Background;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             StartPosition = FormStartPosition.CenterParent;
             ShowInTaskbar = false;
             MinimizeBox = false; MaximizeBox = false;
-            TableLayoutPanel root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Padding = new Padding(20) };
+            TableLayoutPanel root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, Padding = new Padding(20) };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            foreach (int height in new[] { 28, 44, 48, 72 }) root.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+            foreach (int height in new[] { 28, 44, 48, 64, 72 }) root.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             root.Controls.Add(Theme.Label(fieldName, 10, Theme.Ink, false), 0, 0);
             TextBox input = new TextBox { Text = initial, MaxLength = maximum, Font = Theme.Font(11, false), Dock = DockStyle.Fill, Margin = new Padding(0, 5, 0, 0), AccessibleName = fieldName };
@@ -422,8 +455,22 @@ namespace TimeTrace
             priority.SelectedIndex = initialPriority == TaskPriority.High ? 0 : initialPriority == TaskPriority.Low ? 2 : 1;
             priorityRow.Controls.Add(priority, 1, 0);
             root.Controls.Add(priorityRow, 0, 2);
+            TableLayoutPanel dueRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, Margin = Padding.Empty };
+            dueRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120));
+            dueRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            dueRow.RowStyles.Add(new RowStyle(SizeType.Absolute, 35));
+            dueRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            dueRow.Controls.Add(Theme.Label("计划完成时间", 10, Theme.Ink, false), 0, 0);
+            DateTimePicker due = new DateTimePicker { Format = DateTimePickerFormat.Custom, CustomFormat = "yyyy-MM-dd HH:mm", ShowCheckBox = true, Dock = DockStyle.Fill, Margin = new Padding(0, 5, 0, 0), Font = Theme.Font(10, false), AccessibleName = "计划完成时间" };
+            DateTime initialLocal = initialDueUtc.HasValue ? initialDueUtc.Value.ToLocalTime() : DateTime.Now.AddHours(1);
+            due.Value = initialLocal < due.MinDate ? due.MinDate : initialLocal > due.MaxDate ? due.MaxDate : initialLocal;
+            due.Checked = initialDueUtc.HasValue;
+            DateTime initialDisplayedDue = due.Value;
+            dueRow.Controls.Add(due, 1, 0);
+            dueRow.Controls.Add(Theme.Label("取消勾选表示不设置", 8, Theme.Muted, false), 1, 1);
+            root.Controls.Add(dueRow, 0, 3);
             Label error = Theme.Label("", 9, Color.Firebrick, false);
-            root.Controls.Add(error, 0, 3);
+            root.Controls.Add(error, 0, 4);
             TableLayoutPanel buttons = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = Padding.Empty };
             buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 88));
@@ -439,11 +486,26 @@ namespace TimeTrace
                     error.Text = "请输入 1 到 " + maximum + " 个字符，不能包含换行。"; input.Focus(); return;
                 }
                 TaskPriority rank = priority.SelectedIndex == 0 ? TaskPriority.High : priority.SelectedIndex == 2 ? TaskPriority.Low : TaskPriority.Normal;
-                try { saveValue(value, rank); DialogResult = DialogResult.OK; Close(); }
+                try
+                {
+                    DateTime? dueUtc = initialDueUtc;
+                    if (due.Checked != initialDueUtc.HasValue || due.Value != initialDisplayedDue)
+                    {
+                        DateTime local = due.Value;
+                        local = new DateTime(local.Year, local.Month, local.Day, local.Hour, local.Minute, 0, DateTimeKind.Unspecified);
+                        if (due.Checked && TimeZoneInfo.Local.IsInvalidTime(local))
+                        {
+                            error.Text = "该时间因夏令时不存在，请选择其他时间。";
+                            return;
+                        }
+                        dueUtc = due.Checked ? (DateTime?)TimeZoneInfo.ConvertTimeToUtc(local) : null;
+                    }
+                    saveValue(value, rank, dueUtc); DialogResult = DialogResult.OK; Close();
+                }
                 catch (Exception ex) { error.Text = "保存失败：" + ex.Message; }
             };
             buttons.Controls.Add(cancel, 1, 0); buttons.Controls.Add(save, 2, 0);
-            root.Controls.Add(buttons, 0, 4);
+            root.Controls.Add(buttons, 0, 5);
             Controls.Add(root);
             AcceptButton = save; CancelButton = cancel;
             Shown += delegate { input.Focus(); input.SelectAll(); };
