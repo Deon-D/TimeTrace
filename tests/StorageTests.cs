@@ -358,6 +358,116 @@ internal static class StorageTests
         CheckInvalidTaskFile(root, "invalid-task-deadline", delegate(AppData data) { data.Projects[0].Tasks[0].DueUtc = DateTime.MinValue; });
     }
 
+    private static void CheckTaskProgress(string root, DateTime now)
+    {
+        string directory = Path.Combine(root, "task-progress");
+        var store = new DataStore(directory);
+        TaskProject project = store.AddProject("进展项目", TaskPriority.High, now.AddMinutes(-1), now);
+        Check(DataStore.GetProjectProgress(project) == 0, "empty project progress is zero");
+        ProjectTask first = store.AddTask(project.Id, "第一项", TaskPriority.High, now.AddMinutes(-1), now);
+        ProjectTask second = store.AddTask(project.Id, "第二项", now);
+        Check(first.ProgressPercent == 0 && first.ProgressUpdates.Count == 0 && DataStore.GetProjectProgress(project) == 0, "new tasks start at zero progress without fabricated history");
+        store.UpdateTaskProgress(project.Id, first.Id, 40, "第一行\r\n第二行\t备注", now.AddMinutes(1).ToLocalTime());
+        TaskProgressUpdate initial = first.ProgressUpdates[0];
+        Check(first.ProgressPercent == 40 && !first.IsCompleted && first.CompletedUtc == null && initial.ProgressPercent == 40 && initial.CreatedUtc == now.AddMinutes(1) && initial.CreatedUtc.Kind == DateTimeKind.Utc && initial.Note == "第一行\r\n第二行\t备注", "progress update stores multiline note snapshot and UTC timestamp");
+        Check(DataStore.GetProjectProgress(project) == 20 && DataStore.IsTaskOverdue(first, now.AddMinutes(1)) && DataStore.IsProjectOverdue(project, now.AddMinutes(1)), "project uses average percentage and partial progress remains overdue");
+        store.UpdateTaskProgress(project.Id, second.Id, 70, "", now.AddMinutes(2));
+        Check(DataStore.GetProjectProgress(project) == 55 && second.ProgressUpdates[0].Note == "", "percentage change permits empty note and contributes to average");
+        store.UpdateTaskProgress(project.Id, first.Id, 40, "只追加备注", now.AddMinutes(3));
+        store.UpdateTaskProgress(project.Id, first.Id, 40, "同一时刻的下一条", now.AddMinutes(3));
+        Check(first.ProgressUpdates.Count == 3 && first.ProgressUpdates[0] == initial && first.ProgressUpdates[1].Note == "只追加备注" && first.ProgressUpdates[2].Note == "同一时刻的下一条" && first.ProgressUpdates.Select(u => u.Id).Distinct().Count() == 3, "notes append without rewriting older history and same-time updates retain insertion order");
+        store.UpdateTaskProgress(project.Id, first.Id, 100, "完成第一项", now.AddMinutes(4));
+        DateTime? completedAt = first.CompletedUtc;
+        store.UpdateTaskProgress(project.Id, first.Id, 100, "完成后的补充说明", now.AddMinutes(5));
+        Check(first.IsCompleted && completedAt == now.AddMinutes(4) && first.CompletedUtc == completedAt && first.ProgressPercent == 100 && first.ProgressUpdates.Count == 5 && !DataStore.IsTaskOverdue(first, now.AddMinutes(6)), "100 percent completes task and later completion notes preserve original completion time");
+        Check(DataStore.GetProjectProgress(project) == 85, "project average includes 100 percent and partial tasks");
+        store.SetTaskCompleted(project.Id, second.Id, true, now.AddMinutes(6));
+        int secondCount = second.ProgressUpdates.Count;
+        store.SetTaskCompleted(project.Id, second.Id, true, now.AddMinutes(7));
+        Check(second.ProgressPercent == 100 && second.ProgressUpdates.Last().Note == "标记完成" && second.ProgressUpdates.Count == secondCount && DataStore.GetProjectProgress(project) == 100 && !DataStore.IsProjectOverdue(project, now.AddMinutes(8)), "completion toggle appends once and full average marks project completed");
+        store.SetTaskCompleted(project.Id, first.Id, false, now.AddMinutes(8));
+        int reopenedCount = first.ProgressUpdates.Count;
+        store.SetTaskCompleted(project.Id, first.Id, false, now.AddMinutes(9));
+        Check(!first.IsCompleted && first.ProgressPercent == 0 && first.CompletedUtc == null && first.ProgressUpdates.Last().Note == "重新打开任务" && first.ProgressUpdates.Count == reopenedCount && DataStore.GetProjectProgress(project) == 50, "reopen toggle resets to zero clears completion and appends once");
+        store.UpdateTaskProgress(project.Id, first.Id, 50, null, now.AddMinutes(10));
+        string historyBeforeEdit = new JavaScriptSerializer().Serialize(first.ProgressUpdates);
+        store.UpdateTask(project.Id, first.Id, "改名和优先级", TaskPriority.Low, now.AddDays(1));
+        store.RenameTask(project.Id, first.Id, "仅改名");
+        Check(first.ProgressPercent == 50 && new JavaScriptSerializer().Serialize(first.ProgressUpdates) == historyBeforeEdit, "task metadata edits retain progress and full history");
+        store.UpdateTaskProgress(project.Id, first.Id, 50, new string('字', 2000), now.AddMinutes(11));
+        Check(first.ProgressUpdates.Last().Note.Length == 2000, "2000 character progress note accepted");
+        var reloaded = new DataStore(directory);
+        ProjectTask saved = reloaded.Data.Projects[0].Tasks.First(t => t.Id == first.Id);
+        Check(saved.ProgressPercent == 50 && saved.ProgressUpdates.Count == first.ProgressUpdates.Count && saved.ProgressUpdates[0].Note == initial.Note && saved.ProgressUpdates[0].Id == initial.Id && DataStore.GetProjectProgress(reloaded.Data.Projects[0]) == 75, "percentage complete history and weighted project progress survive restart");
+
+        string before = new JavaScriptSerializer().Serialize(store.Data);
+        Throws(delegate { store.UpdateTaskProgress(project.Id, first.Id, -1, "负数", now.AddMinutes(12)); }, "negative progress rejected");
+        Throws(delegate { store.UpdateTaskProgress(project.Id, first.Id, 101, "过大", now.AddMinutes(12)); }, "progress above 100 rejected");
+        Throws(delegate { store.UpdateTaskProgress(project.Id, first.Id, 50, " \r\n\t ", now.AddMinutes(12)); }, "unchanged percentage with whitespace-only note rejected");
+        Throws(delegate { store.UpdateTaskProgress(project.Id, first.Id, 80, new string('字', 2001), now.AddMinutes(12)); }, "overlong progress note rejected");
+        Throws(delegate { store.UpdateTaskProgress(project.Id, first.Id, 80, "备注\0", now.AddMinutes(12)); }, "null control character in progress note rejected");
+        Throws(delegate { store.UpdateTaskProgress(project.Id, first.Id, 80, "\v备注", now.AddMinutes(12)); }, "other controls rejected before trimming");
+        Throws(delegate { store.UpdateTaskProgress(project.Id, first.Id, 80, "时间回退", now.AddMinutes(10)); }, "progress timestamp before latest history rejected");
+        Throws(delegate { store.UpdateTaskProgress(project.Id, first.Id, 80, "创建之前", now.AddMinutes(-1)); }, "progress timestamp before task creation rejected");
+        Throws(delegate { store.UpdateTaskProgress(project.Id, first.Id, 80, "时间无效", DateTime.MinValue); }, "invalid progress date rejected");
+        Throws(delegate { store.UpdateTaskProgress(project.Id, "missing", 80, "任务不存在", now.AddMinutes(12)); }, "progress on missing task rejected");
+        Check(new JavaScriptSerializer().Serialize(store.Data) == before, "all invalid progress updates leave state and history unchanged");
+        store.StartActivity("进展更新期间计时", null, now);
+        store.SetAlwaysOnTop(true);
+        CheckWriteFailure(store, delegate { store.UpdateTaskProgress(project.Id, first.Id, 80, "保存失败", now.AddMinutes(12)); }, "partial progress save rollback");
+        CheckWriteFailure(store, delegate { store.UpdateTaskProgress(project.Id, first.Id, 100, "完成失败", now.AddMinutes(12)); }, "completion progress save rollback");
+        store.UpdateTaskProgress(project.Id, first.Id, 100, "成功完成", now.AddMinutes(12));
+        CheckWriteFailure(store, delegate { store.UpdateTaskProgress(project.Id, first.Id, 30, "重开失败", now.AddMinutes(13)); }, "reopening progress save rollback");
+        CheckWriteFailure(store, delegate { store.UpdateTaskProgress(project.Id, first.Id, 100, "备注失败", now.AddMinutes(13)); }, "note-only progress save rollback");
+        store.UpdateTaskProgress(project.Id, first.Id, 30, "继续处理剩余事项", now.AddMinutes(13));
+        Check(!first.IsCompleted && first.CompletedUtc == null && first.ProgressPercent == 30 && first.ProgressUpdates.Last().ProgressPercent == 30 && store.Data.AlwaysOnTop && store.Data.Running.EventName == "进展更新期间计时", "reduced progress reopens task and preserves unrelated timer and window preference");
+
+        string legacyDirectory = Path.Combine(root, "legacy-progress");
+        var legacy = new DataStore(legacyDirectory);
+        TaskProject oldProject = legacy.AddProject("旧项目", TaskPriority.High, now.AddDays(1), now);
+        ProjectTask oldCompleted = legacy.AddTask(oldProject.Id, "旧完成任务", now);
+        ProjectTask oldPending = legacy.AddTask(oldProject.Id, "旧待办任务", now);
+        legacy.SetTaskCompleted(oldProject.Id, oldCompleted.Id, true, now.AddMinutes(1));
+        var json = new JavaScriptSerializer();
+        var raw = json.Deserialize<Dictionary<string, object>>(File.ReadAllText(legacy.FilePath, Encoding.UTF8));
+        foreach (Dictionary<string, object> item in ((System.Collections.IEnumerable)raw["Projects"]).Cast<Dictionary<string, object>>())
+            foreach (Dictionary<string, object> entry in ((System.Collections.IEnumerable)item["Tasks"]).Cast<Dictionary<string, object>>())
+            { entry.Remove("ProgressPercent"); entry.Remove("ProgressUpdates"); }
+        string oldJson = json.Serialize(raw);
+        File.WriteAllText(legacy.FilePath, oldJson, new UTF8Encoding(false));
+        File.WriteAllText(legacy.FilePath + ".bak", oldJson, new UTF8Encoding(false));
+        var migrated = new DataStore(legacyDirectory);
+        TaskProject migratedProject = migrated.Data.Projects[0];
+        Check(migrated.RecoveryMessage == "" && migratedProject.Tasks[0].ProgressPercent == 100 && migratedProject.Tasks[1].ProgressPercent == 0 && migratedProject.Tasks.All(t => t.ProgressUpdates.Count == 0) && DataStore.GetProjectProgress(migratedProject) == 50, "legacy completed and pending tasks migrate to 100 and zero without invented history");
+        Check(migratedProject.Priority == TaskPriority.High && migratedProject.Number == 1 && migratedProject.DueUtc == now.AddDays(1) && migratedProject.Tasks[0].CompletedUtc == now.AddMinutes(1), "progress migration preserves numbers priorities deadlines and original completion time");
+        migrated.UpdateTaskProgress(oldProject.Id, oldCompleted.Id, 100, "旧任务补充备注", now.AddMinutes(2));
+        migrated.UpdateTaskProgress(oldProject.Id, oldPending.Id, 60, "旧任务开始推进", now.AddMinutes(2));
+        var migratedReload = new DataStore(legacyDirectory);
+        Check(migratedReload.Data.Projects[0].Tasks[0].CompletedUtc == now.AddMinutes(1) && migratedReload.Data.Projects[0].Tasks[0].ProgressUpdates.Count == 1 && migratedReload.Data.Projects[0].Tasks[1].ProgressPercent == 60, "migrated progress can be updated and persisted without losing historical completion");
+
+        CheckInvalidTaskFile(root, "negative-progress", delegate(AppData data) { data.Projects[0].Tasks[0].ProgressPercent = -1; });
+        CheckInvalidTaskFile(root, "excess-progress", delegate(AppData data) { data.Projects[0].Tasks[0].ProgressPercent = 101; });
+        CheckInvalidTaskFile(root, "progress-completion-conflict", delegate(AppData data) { data.Projects[0].Tasks[0].ProgressPercent = 100; });
+        CheckInvalidTaskFile(root, "completion-progress-conflict", delegate(AppData data) { ProjectTask item = data.Projects[0].Tasks[0]; item.IsCompleted = true; item.CompletedUtc = item.CreatedUtc; });
+        CheckInvalidTaskFile(root, "null-progress-list", delegate(AppData data) { data.Projects[0].Tasks[0].ProgressUpdates = null; });
+        CheckInvalidTaskFile(root, "null-progress-entry", delegate(AppData data) { data.Projects[0].Tasks[0].ProgressUpdates.Add(null); });
+        CheckInvalidTaskFile(root, "duplicate-progress-id", delegate(AppData data) {
+            ProjectTask item = data.Projects[0].Tasks[0];
+            item.ProgressUpdates.Add(new TaskProgressUpdate { Id = "duplicate", Note = "", CreatedUtc = item.CreatedUtc });
+            item.ProgressUpdates.Add(new TaskProgressUpdate { Id = "duplicate", Note = "", CreatedUtc = item.CreatedUtc });
+        });
+        CheckInvalidTaskFile(root, "history-control-character", delegate(AppData data) { ProjectTask item = data.Projects[0].Tasks[0]; item.ProgressUpdates.Add(new TaskProgressUpdate { Id = "note", Note = "\0", CreatedUtc = item.CreatedUtc }); });
+        CheckInvalidTaskFile(root, "history-out-of-order", delegate(AppData data) {
+            ProjectTask item = data.Projects[0].Tasks[0];
+            item.ProgressUpdates.Add(new TaskProgressUpdate { Id = "later", Note = "", CreatedUtc = item.CreatedUtc.AddMinutes(2) });
+            item.ProgressUpdates.Add(new TaskProgressUpdate { Id = "earlier", Note = "", CreatedUtc = item.CreatedUtc.AddMinutes(1) });
+        });
+        CheckInvalidTaskFile(root, "history-before-task", delegate(AppData data) { ProjectTask item = data.Projects[0].Tasks[0]; item.ProgressUpdates.Add(new TaskProgressUpdate { Id = "old", Note = "", CreatedUtc = item.CreatedUtc.AddMinutes(-1) }); });
+        CheckInvalidTaskFile(root, "history-snapshot-conflict", delegate(AppData data) { ProjectTask item = data.Projects[0].Tasks[0]; item.ProgressUpdates.Add(new TaskProgressUpdate { Id = "snapshot", Note = "", CreatedUtc = item.CreatedUtc, ProgressPercent = 50 }); });
+        CheckInvalidTaskFile(root, "invalid-history-progress", delegate(AppData data) { ProjectTask item = data.Projects[0].Tasks[0]; item.ProgressUpdates.Add(new TaskProgressUpdate { Id = "bad", Note = "", CreatedUtc = item.CreatedUtc, ProgressPercent = 101 }); });
+        CheckInvalidTaskFile(root, "invalid-history-date", delegate(AppData data) { data.Projects[0].Tasks[0].ProgressUpdates.Add(new TaskProgressUpdate { Id = "date", Note = "", CreatedUtc = DateTime.MinValue }); });
+    }
+
     public static int Main(string[] args)
     {
         try
@@ -509,6 +619,7 @@ internal static class StorageTests
             CheckProjects(root, start);
             CheckTaskOrdering(root, start);
             CheckPlanningAndWindowSettings(root, start);
+            CheckTaskProgress(root, start);
             Console.WriteLine("PASS: " + checks + " storage checks. Test data: " + root);
             return 0;
         }

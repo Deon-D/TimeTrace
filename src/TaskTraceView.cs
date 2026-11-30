@@ -146,6 +146,7 @@ namespace TimeTrace
                         string taskId = task.Id;
                         HierarchyRow taskRow = new HierarchyRow(project, task, true, scale);
                         taskRow.EditRequested += delegate { EditTask(projectId, taskId); };
+                        taskRow.ProgressRequested += delegate { UpdateProgress(projectId, taskId); };
                         taskRow.DeleteRequested += delegate { DeleteTask(projectId, taskId); };
                         taskRow.CompletionChanged += delegate
                         {
@@ -252,6 +253,16 @@ namespace TimeTrace
             catch (Exception ex) { ShowError(ex); }
         }
 
+        private void UpdateProgress(string projectId, string taskId)
+        {
+            TaskProject project = store.Data.Projects.FirstOrDefault(p => p.Id == projectId);
+            ProjectTask task = project == null ? null : project.Tasks.FirstOrDefault(t => t.Id == taskId);
+            if (task == null) { RefreshView(); return; }
+            using (TaskProgressDialog dialog = new TaskProgressDialog(project, task,
+                delegate(int percent, string note) { store.UpdateTaskProgress(projectId, taskId, percent, note, DateTime.UtcNow); }))
+                if (dialog.ShowDialog(FindForm()) == DialogResult.OK) RefreshView();
+        }
+
         private void DeleteTask(string projectId, string taskId)
         {
             TaskProject project = store.Data.Projects.FirstOrDefault(p => p.Id == projectId);
@@ -270,12 +281,14 @@ namespace TimeTrace
     {
         private readonly Label number = new Label();
         private readonly Label title = new Label();
+        private readonly Label deadline = new Label();
         private readonly Label subtitle = new Label();
         private readonly Label priority = new Label();
         private readonly Label state = new Label();
         private readonly CheckBox check = new CheckBox();
         private readonly ActionButton expand = new ActionButton(false);
         private readonly ActionButton more = new ActionButton(false);
+        private readonly ActionButton update = new ActionButton(false);
         private readonly ContextMenuStrip menu = new ContextMenuStrip();
         private readonly ToolTip hints = new ToolTip();
         private readonly float scale;
@@ -288,6 +301,7 @@ namespace TimeTrace
         public event EventHandler DeleteRequested;
         public event EventHandler ToggleRequested;
         public event EventHandler CompletionChanged;
+        public event EventHandler ProgressRequested;
         public bool Completed { get { return check.Checked; } }
 
         public HierarchyRow(TaskProject project, ProjectTask task, bool expanded, float dpiScale)
@@ -300,9 +314,9 @@ namespace TimeTrace
             TabStop = true;
             Margin = Padding.Empty;
             BackColor = isProject ? Color.FromArgb(245, 245, 250) : Color.White;
-            Height = Px(isProject && !project.DueUtc.HasValue ? 60 : 66);
+            Height = Px(isProject ? 60 : 66);
             int done = project.Tasks.Count(t => t.IsCompleted);
-            progress = project.Tasks.Count == 0 ? 0 : (double)done / project.Tasks.Count;
+            progress = DataStore.GetProjectProgress(project) / 100.0;
             number.Text = isProject ? project.Number.ToString() : project.Number + "." + task.Number;
             title.Text = isProject ? project.Name : task.Title;
             TaskPriority rank = isProject ? project.Priority : task.Priority;
@@ -320,23 +334,52 @@ namespace TimeTrace
             title.ForeColor = !isProject && task.IsCompleted ? Theme.Muted : Theme.Ink;
             title.TextAlign = ContentAlignment.MiddleLeft;
             title.AutoEllipsis = true;
+            title.UseMnemonic = false;
+            deadline.Font = Theme.Font(8, false);
+            deadline.ForeColor = Theme.Muted;
+            deadline.TextAlign = ContentAlignment.MiddleLeft;
+            deadline.AutoEllipsis = true;
             subtitle.Font = Theme.Font(8, false);
+            subtitle.Visible = !isProject;
             subtitle.ForeColor = Theme.Muted;
             subtitle.AutoEllipsis = true;
+            subtitle.UseMnemonic = false;
             subtitle.TextAlign = ContentAlignment.MiddleLeft;
             state.Font = Theme.Font(8, false);
             state.ForeColor = Theme.Muted;
             state.TextAlign = ContentAlignment.MiddleRight;
             state.AutoEllipsis = true;
-            state.Text = isProject ? (project.Tasks.Count == 0 ? "暂无任务" : done + " / " + project.Tasks.Count + " · " + (int)(progress * 100) + "%") : (task.IsCompleted ? "已完成" : "未完成");
+            state.Text = isProject ? (project.Tasks.Count == 0 ? "暂无任务" : done + " / " + project.Tasks.Count + " · " + (Math.Floor(progress * 1000) / 10.0).ToString("0.#") + "%") : task.ProgressPercent + "%";
+            state.AccessibleName = isProject ? "项目进度 " + state.Text : "子任务进度 " + state.Text;
+            if (!isProject && task.ProgressUpdates.Count > 0)
+            {
+                TaskProgressUpdate latest = task.ProgressUpdates[task.ProgressUpdates.Count - 1];
+                string note = String.IsNullOrWhiteSpace(latest.Note) ? "进度更新为 " + latest.ProgressPercent + "%" : latest.Note;
+                subtitle.Text = latest.CreatedUtc.ToLocalTime().ToString("MM-dd HH:mm") + " · " + note.Replace("\r", " ").Replace("\n", " ").Replace("\t", " ");
+                hints.SetToolTip(subtitle, latest.CreatedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm") + " · " + latest.ProgressPercent + "%\n" + note);
+            }
             hints.SetToolTip(title, title.Text);
             hints.SetToolTip(priority, "优先级：" + priority.Text);
             hints.SetToolTip(number, number.Text);
-            foreach (Control editable in new Control[] { number, title, subtitle, priority, state })
+            foreach (Control editable in new Control[] { number, title, deadline, priority })
             {
                 editable.Cursor = Cursors.Hand;
                 editable.DoubleClick += delegate { RequestEdit(); };
                 Controls.Add(editable);
+            }
+            Controls.Add(subtitle);
+            Controls.Add(state);
+            if (!isProject)
+            {
+                subtitle.Cursor = Cursors.Hand;
+                state.Cursor = Cursors.Hand;
+                subtitle.DoubleClick += delegate { RequestProgress(); };
+                state.Click += delegate { RequestProgress(); };
+                update.Text = "更新进展";
+                update.Ghost = true;
+                update.AccessibleName = "更新子任务 " + number.Text + " 进度与进展";
+                update.Click += delegate { RequestProgress(); };
+                Controls.Add(update);
             }
             DoubleClick += delegate { RequestEdit(); };
             expand.Text = expanded ? "▾" : "▸";
@@ -355,6 +398,7 @@ namespace TimeTrace
             menu.Font = Theme.Font(9, false);
             menu.Items.Add("编辑…", null, delegate { RequestEdit(); });
             if (isProject) menu.Items.Add("添加子任务", null, delegate { if (AddRequested != null) AddRequested(this, EventArgs.Empty); });
+            else menu.Items.Add("更新进度与进展…", null, delegate { RequestProgress(); });
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(isProject ? "删除项目…" : "删除子任务…", null, delegate { if (DeleteRequested != null) DeleteRequested(this, EventArgs.Empty); });
             RefreshDeadline(DateTime.UtcNow);
@@ -366,16 +410,27 @@ namespace TimeTrace
             DateTime? dueUtc = isProject ? project.DueUtc : task.DueUtc;
             bool overdue = isProject ? DataStore.IsProjectOverdue(project, nowUtc) : DataStore.IsTaskOverdue(task, nowUtc);
             title.ForeColor = overdue ? Color.FromArgb(196, 52, 52) : !isProject && task.IsCompleted ? Theme.Muted : Theme.Ink;
-            subtitle.Text = dueUtc.HasValue ? "计划 " + dueUtc.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm") :
-                !isProject && task.CompletedUtc.HasValue ? "完成于 " + task.CompletedUtc.Value.ToLocalTime().ToString("MM-dd HH:mm") : "";
-            subtitle.ForeColor = overdue ? Color.FromArgb(196, 52, 52) : Theme.Muted;
+            string dueText = "";
+            string fullDueText = "";
+            if (dueUtc.HasValue)
+            {
+                DateTime local = dueUtc.Value.ToLocalTime();
+                dueText = "· " + local.ToString(local.Year == nowUtc.ToLocalTime().Year ? "MM-dd HH:mm" : "yyyy-MM-dd HH:mm");
+                fullDueText = "计划完成 " + local.ToString("yyyy-MM-dd HH:mm");
+            }
+            bool changed = deadline.Text != dueText;
+            deadline.Text = dueText;
+            deadline.AccessibleName = fullDueText;
+            deadline.ForeColor = overdue ? Color.FromArgb(196, 52, 52) : Theme.Muted;
             AccessibleName = (isProject ? "项目 " : "子任务 ") + number.Text + " " + title.Text + "，" + priority.Text + "优先级，" + state.Text +
-                (dueUtc.HasValue ? "，" + subtitle.Text : "") + (overdue ? "，已超期" : "");
-            hints.SetToolTip(subtitle, subtitle.Text + (overdue ? " · 已超期" : ""));
+                (dueUtc.HasValue ? "，" + fullDueText : "") + (overdue ? "，已超期" : "");
+            hints.SetToolTip(deadline, fullDueText + (overdue ? " · 已超期" : ""));
+            if (changed) LayoutChildren();
         }
 
         private int Px(int value) { return (int)Math.Round(value * scale); }
         private void RequestEdit() { if (EditRequested != null) EditRequested(this, EventArgs.Empty); }
+        private void RequestProgress() { if (ProgressRequested != null) ProgressRequested(this, EventArgs.Empty); }
         private void LayoutChildren()
         {
             if (scale == 0) return;
@@ -383,11 +438,18 @@ namespace TimeTrace
             check.SetBounds(Px(34), Px(14), Px(24), Px(28));
             number.SetBounds(Px(isProject ? 38 : 66), Px(12), Px(65), Px(27));
             int left = Px(isProject ? 106 : 140);
-            title.SetBounds(left, Px(subtitle.Text.Length == 0 ? 16 : 7), Math.Max(Px(40), Width - left - Px(220)), Px(28));
-            subtitle.SetBounds(left, Px(35), Math.Max(Px(40), Width - left - Px(220)), Px(21));
-            priority.SetBounds(Math.Max(left, Width - Px(205)), Px(15), Px(49), Px(25));
-            state.SetBounds(Math.Max(left, Width - Px(147)), Px(11), Px(105), Px(28));
+            int right = Width - Px(isProject ? 220 : 165);
+            int dateWidth = deadline.Text.Length == 0 ? 0 : TextRenderer.MeasureText(deadline.Text, deadline.Font).Width + Px(4);
+            int gap = dateWidth == 0 ? 0 : Px(6);
+            int available = Math.Max(Px(40), right - left - dateWidth - gap);
+            int titleWidth = Math.Min(available, TextRenderer.MeasureText(title.Text, title.Font).Width + Px(3));
+            title.SetBounds(left, Px(8), titleWidth, Px(28));
+            deadline.SetBounds(left + titleWidth + gap, Px(8), dateWidth, Px(28));
+            subtitle.SetBounds(left, Px(36), Math.Max(Px(40), Width - left - Px(110)), Px(21));
+            priority.SetBounds(Math.Max(left, Width - Px(isProject ? 205 : 150)), Px(12), Px(49), Px(25));
+            state.SetBounds(Math.Max(left, Width - Px(isProject ? 147 : 92)), Px(9), Px(isProject ? 105 : 50), Px(28));
             more.SetBounds(Math.Max(0, Width - Px(34)), Px(12), Px(29), Px(28));
+            update.SetBounds(Math.Max(0, Width - Px(97)), Px(37), Px(90), Px(24));
         }
         protected override void OnResize(EventArgs e) { base.OnResize(e); LayoutChildren(); }
         protected override void OnKeyDown(KeyEventArgs e)
@@ -416,8 +478,8 @@ namespace TimeTrace
             if (disposing)
             {
                 menu.Dispose(); hints.Dispose();
-                number.Font.Dispose(); title.Font.Dispose(); subtitle.Font.Dispose(); priority.Font.Dispose(); state.Font.Dispose();
-                if (isProject) check.Dispose(); else expand.Dispose();
+                number.Font.Dispose(); title.Font.Dispose(); deadline.Font.Dispose(); subtitle.Font.Dispose(); priority.Font.Dispose(); state.Font.Dispose();
+                if (isProject) { check.Dispose(); update.Dispose(); } else expand.Dispose();
             }
             base.Dispose(disposing);
         }

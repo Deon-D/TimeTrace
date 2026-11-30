@@ -58,6 +58,16 @@ namespace TimeTrace
         public int Number;
         public TaskPriority Priority = TaskPriority.Normal;
         public DateTime? DueUtc;
+        public int ProgressPercent;
+        public List<TaskProgressUpdate> ProgressUpdates = new List<TaskProgressUpdate>();
+    }
+
+    public class TaskProgressUpdate
+    {
+        public string Id;
+        public string Note;
+        public int ProgressPercent;
+        public DateTime CreatedUtc;
     }
 
     public class AppData
@@ -155,6 +165,7 @@ namespace TimeTrace
             var raw = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(path, Encoding.UTF8));
             AppData result = raw == null ? null : serializer.ConvertToType<AppData>(raw);
             MigrateTaskNumbers(result, raw);
+            MigrateTaskProgress(result, raw);
             Validate(result);
             return result;
         }
@@ -202,6 +213,46 @@ namespace TimeTrace
                 setNumber(item, next++);
             }
             return next;
+        }
+
+        private static void MigrateTaskProgress(AppData data, Dictionary<string, object> raw)
+        {
+            if (data == null || data.Projects == null) return;
+            List<object> projects = RawItems(raw, "Projects");
+            for (int i = 0; i < data.Projects.Count; i++)
+            {
+                TaskProject project = data.Projects[i];
+                if (project == null || project.Tasks == null) continue;
+                var rawProject = i < projects.Count ? projects[i] as Dictionary<string, object> : null;
+                List<object> tasks = RawItems(rawProject, "Tasks");
+                for (int j = 0; j < project.Tasks.Count; j++)
+                {
+                    ProjectTask task = project.Tasks[j];
+                    if (task == null) continue;
+                    var rawTask = j < tasks.Count ? tasks[j] as Dictionary<string, object> : null;
+                    object progress;
+                    if (rawTask == null || !rawTask.TryGetValue("ProgressPercent", out progress))
+                        task.ProgressPercent = task.IsCompleted ? 100 : 0;
+                    else if (!(progress is int) || (int)progress < 0 || (int)progress > 100)
+                        throw new InvalidDataException("任务进度必须是 0 到 100 的整数。");
+                    // History did not exist before progress tracking. Its field
+                    // initializer covers missing data; explicit null stays invalid.
+                    foreach (object entry in RawItems(rawTask, "ProgressUpdates"))
+                    {
+                        var update = entry as Dictionary<string, object>;
+                        object snapshot;
+                        if (update == null || !update.TryGetValue("ProgressPercent", out snapshot) || !(snapshot is int) || (int)snapshot < 0 || (int)snapshot > 100)
+                            throw new InvalidDataException("进展历史的进度必须是 0 到 100 的整数。");
+                    }
+                }
+            }
+        }
+
+        private static List<object> RawItems(Dictionary<string, object> container, string key)
+        {
+            object value;
+            return container != null && container.TryGetValue(key, out value) && value is System.Collections.IEnumerable
+                ? ((System.Collections.IEnumerable)value).Cast<object>().ToList() : new List<object>();
         }
 
         private static DateTime Utc(DateTime value)
@@ -265,6 +316,7 @@ namespace TimeTrace
             if (projects == null) throw new InvalidDataException("项目数据不完整。");
             var projectIds = new HashSet<string>(StringComparer.Ordinal);
             var taskIds = new HashSet<string>(StringComparer.Ordinal);
+            var progressIds = new HashSet<string>(StringComparer.Ordinal);
             var projectNumbers = new HashSet<int>();
             foreach (TaskProject project in projects)
             {
@@ -296,12 +348,37 @@ namespace TimeTrace
                         if (task.CompletedUtc.Value < task.CreatedUtc)
                             throw new InvalidDataException("任务完成时间不能早于创建时间。");
                     }
+                    ValidateTaskProgress(task, progressIds);
                 }
                 if (project.NextTaskNumber < 1 || taskNumbers.Any(number => number >= project.NextTaskNumber))
                     throw new InvalidDataException("子任务编号计数器无效。");
             }
             if (nextProjectNumber < 1 || projectNumbers.Any(number => number >= nextProjectNumber))
                 throw new InvalidDataException("项目编号计数器无效。");
+        }
+
+        private static void ValidateTaskProgress(ProjectTask task, HashSet<string> progressIds)
+        {
+            if (task.ProgressPercent < 0 || task.ProgressPercent > 100 || task.IsCompleted != (task.ProgressPercent == 100))
+                throw new InvalidDataException("任务进度或完成状态不一致。");
+            if (task.ProgressUpdates == null) throw new InvalidDataException("进展历史数据不完整。");
+            DateTime previous = task.CreatedUtc;
+            foreach (TaskProgressUpdate update in task.ProgressUpdates)
+            {
+                if (update == null || String.IsNullOrWhiteSpace(update.Id) || !progressIds.Add(update.Id) ||
+                    !IsValidProgressNote(update.Note) || update.ProgressPercent < 0 || update.ProgressPercent > 100 || update.CreatedUtc == DateTime.MinValue)
+                    throw new InvalidDataException("进展历史数据无效。");
+                update.CreatedUtc = Utc(update.CreatedUtc);
+                if (update.CreatedUtc < previous) throw new InvalidDataException("进展时间不能早于任务创建或上一条进展时间。");
+                previous = update.CreatedUtc;
+            }
+            if (task.ProgressUpdates.Count > 0 && task.ProgressUpdates[task.ProgressUpdates.Count - 1].ProgressPercent != task.ProgressPercent)
+                throw new InvalidDataException("最新进展与任务当前进度不一致。");
+        }
+
+        private static bool IsValidProgressNote(string note)
+        {
+            return note != null && note.Length <= 2000 && !note.Any(c => Char.IsControl(c) && c != '\r' && c != '\n' && c != '\t');
         }
 
         private static bool IsValidPriority(TaskPriority priority)
@@ -584,6 +661,11 @@ namespace TimeTrace
             return project.Tasks == null || project.Tasks.Count == 0 || project.Tasks.Any(task => task == null || !task.IsCompleted);
         }
 
+        public static double GetProjectProgress(TaskProject project)
+        {
+            return project == null || project.Tasks == null || project.Tasks.Count == 0 ? 0 : project.Tasks.Average(task => (double)task.ProgressPercent);
+        }
+
         public List<TaskProject> GetProjectsByPriority()
         {
             return Data.Projects.OrderByDescending(p => p.Priority).ThenBy(p => p.Number).ToList();
@@ -598,15 +680,39 @@ namespace TimeTrace
         {
             ProjectTask task = FindTask(FindProject(projectId), taskId);
             if (task.IsCompleted == completed) return;
-            DateTime? completedAt = completed ? (DateTime?)TaskTime(nowUtc) : null;
-            if (completedAt.HasValue && completedAt.Value < task.CreatedUtc)
-                throw new ArgumentException("系统时间早于任务创建时间，请检查系统时钟后重试。");
+            UpdateTaskProgress(projectId, taskId, completed ? 100 : 0, completed ? "标记完成" : "重新打开任务", nowUtc);
+        }
+
+        public void UpdateTaskProgress(string projectId, string taskId, int progressPercent, string note, DateTime nowUtc)
+        {
+            ProjectTask task = FindTask(FindProject(projectId), taskId);
+            if (progressPercent < 0 || progressPercent > 100) throw new ArgumentException("任务进度必须在 0 到 100 之间。");
+            note = note ?? "";
+            if (!IsValidProgressNote(note)) throw new ArgumentException("进展备注最多 2000 个字符，只能包含文字、换行和制表符。");
+            note = note.Trim();
+            if (note.Length == 0 && progressPercent == task.ProgressPercent)
+                throw new ArgumentException("请填写进展备注或调整完成百分比。");
+            DateTime created = TaskTime(nowUtc);
+            DateTime latest = task.ProgressUpdates.Count == 0 ? task.CreatedUtc : task.ProgressUpdates[task.ProgressUpdates.Count - 1].CreatedUtc;
+            if (created < task.CreatedUtc || created < latest || (task.CompletedUtc.HasValue && created < task.CompletedUtc.Value))
+                throw new ArgumentException("系统时间早于任务创建或上一条进展时间，请检查系统时钟后重试。");
+            var update = new TaskProgressUpdate { Id = Guid.NewGuid().ToString("N"), Note = note, ProgressPercent = progressPercent, CreatedUtc = created };
+            int previousProgress = task.ProgressPercent;
             bool previousState = task.IsCompleted;
             DateTime? previousTime = task.CompletedUtc;
-            task.IsCompleted = completed;
-            task.CompletedUtc = completedAt;
+            task.ProgressPercent = progressPercent;
+            task.IsCompleted = progressPercent == 100;
+            task.CompletedUtc = task.IsCompleted ? (task.CompletedUtc ?? created) : (DateTime?)null;
+            task.ProgressUpdates.Add(update);
             try { Save(); }
-            catch { task.IsCompleted = previousState; task.CompletedUtc = previousTime; throw; }
+            catch
+            {
+                task.ProgressUpdates.Remove(update);
+                task.ProgressPercent = previousProgress;
+                task.IsCompleted = previousState;
+                task.CompletedUtc = previousTime;
+                throw;
+            }
         }
 
         public void DeleteTask(string projectId, string taskId)
