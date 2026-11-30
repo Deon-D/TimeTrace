@@ -41,6 +41,7 @@ namespace TimeTrace
         public List<TimeRecord> Records;
         public RunningRecord Running;
         public List<string> KnownTags;
+        public List<string> PresetTags;
     }
 
     public sealed class DataStore
@@ -111,7 +112,8 @@ namespace TimeTrace
                 Version = 1,
                 Events = new List<ActivityEvent>(),
                 Records = new List<TimeRecord>(),
-                KnownTags = new List<string> { "深度专注", "日常", "重要" }
+                KnownTags = new List<string> { "深度专注", "日常", "重要" },
+                PresetTags = new List<string> { "工作", "学习", "生活", "运动", "休息", "娱乐", "深度专注", "重要" }
             };
             foreach (string name in new[] { "工作", "学习", "运动", "休息", "生活" })
                 Data.Events.Add(new ActivityEvent { Id = Guid.NewGuid().ToString("N"), Name = name });
@@ -154,6 +156,21 @@ namespace TimeTrace
                 ValidateTagList(record.Tags, true);
             }
             ValidateTagList(data.KnownTags, false);
+            // Version 1 files created before preset tags existed remain readable.
+            // Keep KnownTags intact even when their history exceeds the preset limit.
+            if (data.PresetTags == null)
+            {
+                data.PresetTags = data.KnownTags.SelectMany(tag => Regex.Split(tag, @"[\s,，;；#＃]+"))
+                    .Where(tag => !String.IsNullOrWhiteSpace(tag))
+                    .Concat(new[] { "工作", "学习", "生活", "运动", "休息", "娱乐" })
+                    .Distinct(StringComparer.OrdinalIgnoreCase).Take(24).ToList();
+            }
+            if (data.PresetTags.Count > 24)
+                throw new InvalidDataException("最多设置 24 个预设标签。");
+            ValidateTagList(data.PresetTags, false);
+            if (data.PresetTags.Any(tag => Regex.IsMatch(tag, @"[\s,，;；#＃]")))
+                throw new InvalidDataException("预设标签不能包含空白、逗号、分号或 #。");
+            data.PresetTags = data.PresetTags.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if (data.Running != null)
             {
                 RunningRecord running = data.Running;
@@ -205,14 +222,35 @@ namespace TimeTrace
             if (Data.Running != null) throw new InvalidOperationException("已有正在进行的记录，请先结束当前记录。");
             ActivityEvent activity = Data.Events.FirstOrDefault(e => e.Id == eventId && !e.Archived);
             if (activity == null) throw new ArgumentException("请选择一个可用事件。");
+            BeginRecord(activity, activity.Name, tags, nowUtc, false);
+        }
+
+        public void StartActivity(string eventName, List<string> tags, DateTime nowUtc)
+        {
+            if (Data.Running != null) throw new InvalidOperationException("已有正在进行的记录，请先结束当前记录。");
+            string name = (eventName ?? "").Trim();
+            if (name.Length == 0 || name.Length > 80)
+                throw new ArgumentException("请输入 1 到 80 个字符的活动名称。", "eventName");
+            if (name.Any(Char.IsControl))
+                throw new ArgumentException("活动名称不能包含换行、制表符等控制字符。", "eventName");
+            ActivityEvent activity = Data.Events.FirstOrDefault(e => !e.Archived &&
+                String.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase));
+            bool isNew = activity == null;
+            if (isNew) activity = new ActivityEvent { Id = Guid.NewGuid().ToString("N"), Name = name };
+            BeginRecord(activity, name, tags, nowUtc, isNew);
+        }
+
+        private void BeginRecord(ActivityEvent activity, string eventName, List<string> tags, DateTime nowUtc, bool addActivity)
+        {
             var normalizedTags = ParseTags(tags == null ? "" : String.Join(" ", tags));
             DateTime start = Utc(nowUtc);
             if (start == DateTime.MinValue) throw new ArgumentException("开始时间无效。");
             List<string> previousTags = new List<string>(Data.KnownTags);
+            if (addActivity) Data.Events.Add(activity);
             Data.Running = new RunningRecord
             {
                 EventId = activity.Id,
-                EventName = activity.Name,
+                EventName = eventName,
                 Tags = normalizedTags,
                 StartUtc = start
             };
@@ -221,10 +259,20 @@ namespace TimeTrace
             try { Save(); }
             catch
             {
+                if (addActivity) Data.Events.Remove(activity);
                 Data.Running = null;
                 Data.KnownTags = previousTags;
                 throw;
             }
+        }
+
+        public void SetPresetTags(List<string> tags)
+        {
+            List<string> normalized = ParseTags(tags == null ? "" : String.Join(" ", tags), 24);
+            List<string> previous = Data.PresetTags;
+            Data.PresetTags = normalized;
+            try { Save(); }
+            catch { Data.PresetTags = previous; throw; }
         }
 
         public TimeRecord Stop(DateTime nowUtc)
@@ -257,6 +305,11 @@ namespace TimeTrace
 
         public static List<string> ParseTags(string value)
         {
+            return ParseTags(value, 12);
+        }
+
+        private static List<string> ParseTags(string value, int maxCount)
+        {
             var result = new List<string>();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (string piece in Regex.Split(value ?? "", @"[\s,，;；#＃]+"))
@@ -265,7 +318,8 @@ namespace TimeTrace
                 if (tag.Length == 0) continue;
                 if (tag.Length > 32) throw new ArgumentException("每个标签最多 32 个字符。");
                 if (seen.Add(tag)) result.Add(tag);
-                if (result.Count > 12) throw new ArgumentException("每条记录最多添加 12 个标签。");
+                if (result.Count > maxCount)
+                    throw new ArgumentException(maxCount == 12 ? "每条记录最多添加 12 个标签。" : "最多设置 24 个预设标签。");
             }
             return result;
         }
