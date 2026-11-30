@@ -21,6 +21,135 @@ internal static class StorageTests
         throw new Exception("FAIL: expected error: " + description);
     }
 
+    private static void CheckWriteFailure(DataStore store, Action operation, string description)
+    {
+        string before = new JavaScriptSerializer().Serialize(store.Data);
+        string saved = File.ReadAllText(store.FilePath, Encoding.UTF8);
+        using (FileStream locked = new FileStream(store.FilePath, FileMode.Open, FileAccess.Read, FileShare.None))
+            Throws(operation, description);
+        Check(new JavaScriptSerializer().Serialize(store.Data) == before, description + " restores memory");
+        Check(File.ReadAllText(store.FilePath, Encoding.UTF8) == saved, description + " preserves disk");
+    }
+
+    private static void CheckInvalidTaskFile(string root, string label, Action<AppData> corrupt)
+    {
+        string directory = Path.Combine(root, "invalid-project-" + label);
+        var store = new DataStore(directory);
+        DateTime created = new DateTime(2026, 11, 30, 8, 0, 0, DateTimeKind.Utc);
+        TaskProject project = store.AddProject("项目", created);
+        store.AddTask(project.Id, "任务", created);
+        corrupt(store.Data);
+        string content = new JavaScriptSerializer().Serialize(store.Data);
+        File.WriteAllText(store.FilePath, content, new UTF8Encoding(false));
+        // Use the same malformed content in both copies, so validation cannot
+        // legitimately recover an earlier valid backup instead of throwing.
+        File.WriteAllText(store.FilePath + ".bak", content, new UTF8Encoding(false));
+        Throws(delegate { new DataStore(directory); }, "invalid task data " + label);
+        Check(File.ReadAllText(store.FilePath, Encoding.UTF8) == content, "invalid task source retained " + label);
+    }
+
+    private static void CheckProjects(string root, DateTime now)
+    {
+        string directory = Path.Combine(root, "projects");
+        var store = new DataStore(directory);
+        Check(store.Data.Projects.Count == 0, "new database has no projects");
+        TaskProject alpha = store.AddProject("  开发应用  ", now);
+        TaskProject beta = store.AddProject("开发应用", now);
+        Check(alpha.Name == "开发应用" && alpha.Id != beta.Id, "project names trim and same-name projects have separate identities");
+        ProjectTask first = store.AddTask(alpha.Id, "  整理需求  ", now.AddMinutes(1));
+        ProjectTask second = store.AddTask(alpha.Id, "实现界面", now.AddMinutes(2));
+        ProjectTask other = store.AddTask(beta.Id, "整理需求", now.AddMinutes(3));
+        Check(first.Title == "整理需求" && first.Id != other.Id && !first.IsCompleted && first.CompletedUtc == null, "new task is trimmed and incomplete");
+        store.RenameProject(alpha.Id, "  发布应用  ");
+        store.RenameTask(alpha.Id, first.Id, "  完成需求调研  ");
+        store.SetTaskCompleted(alpha.Id, first.Id, true, now.AddHours(1));
+        store.SetTaskCompleted(alpha.Id, first.Id, true, now.AddHours(2));
+        Check(first.IsCompleted && first.CompletedUtc == now.AddHours(1), "repeated completion preserves original completion time");
+        Check(!second.IsCompleted && !other.IsCompleted && beta.Name == "开发应用", "task and project updates stay isolated");
+        store = new DataStore(directory);
+        alpha = store.Data.Projects.First(p => p.Id == alpha.Id);
+        beta = store.Data.Projects.First(p => p.Id == beta.Id);
+        first = alpha.Tasks.First(t => t.Id == first.Id);
+        second = alpha.Tasks.First(t => t.Id == second.Id);
+        other = beta.Tasks.First(t => t.Id == other.Id);
+        Check(alpha.Name == "发布应用" && first.Title == "完成需求调研" && first.IsCompleted && first.CompletedUtc == now.AddHours(1), "project task names and completion survive restart");
+        Check(alpha.CreatedUtc == now && first.CreatedUtc == now.AddMinutes(1) && first.CompletedUtc.Value.Kind == DateTimeKind.Utc, "project task timestamps round trip as UTC");
+        store.SetTaskCompleted(alpha.Id, first.Id, false, now.AddHours(3));
+        Check(!first.IsCompleted && first.CompletedUtc == null, "reopening a task clears completion timestamp");
+        var reopened = new DataStore(directory);
+        Check(!reopened.Data.Projects.First(p => p.Id == alpha.Id).Tasks[0].IsCompleted && reopened.Data.Projects.First(p => p.Id == alpha.Id).Tasks[0].CompletedUtc == null, "reopened task persists");
+
+        Throws(delegate { store.AddProject("  ", now); }, "empty project name");
+        Throws(delegate { store.AddProject(new string('x', 81), now); }, "project name limit");
+        Throws(delegate { store.AddProject("\n项目", now); }, "project control characters");
+        Throws(delegate { store.AddProject("项目", DateTime.MinValue); }, "invalid project date");
+        Throws(delegate { store.RenameProject(alpha.Id, "\t"); }, "invalid project rename");
+        Throws(delegate { store.AddTask(alpha.Id, "  ", now); }, "empty task title");
+        Throws(delegate { store.AddTask(alpha.Id, new string('x', 161), now); }, "task title limit");
+        Throws(delegate { store.AddTask(alpha.Id, "任务\n", now); }, "task control characters");
+        Throws(delegate { store.AddTask(alpha.Id, "任务", DateTime.MinValue); }, "invalid task date");
+        Throws(delegate { store.AddTask(alpha.Id, "任务", now.AddMinutes(-1)); }, "task cannot precede its project");
+        Throws(delegate { store.RenameTask(alpha.Id, first.Id, "\t"); }, "invalid task rename");
+        Throws(delegate { store.SetTaskCompleted(alpha.Id, first.Id, true, now); }, "completion cannot precede task creation");
+        Throws(delegate { store.SetTaskCompleted(alpha.Id, first.Id, true, DateTime.MinValue); }, "invalid task completion date");
+        Throws(delegate { store.AddTask("missing", "任务", now); }, "add task to missing project");
+        Throws(delegate { store.RenameProject("missing", "项目"); }, "rename missing project");
+        Throws(delegate { store.DeleteProject("missing"); }, "delete missing project");
+        Throws(delegate { store.RenameTask(alpha.Id, other.Id, "其他"); }, "cannot rename task through wrong project");
+        Throws(delegate { store.SetTaskCompleted(alpha.Id, other.Id, true, now.AddHours(4)); }, "cannot complete task through wrong project");
+        Throws(delegate { store.DeleteTask(alpha.Id, other.Id); }, "cannot delete task through wrong project");
+        Check(store.Data.Projects.Count == 2 && alpha.Tasks.Count == 2 && beta.Tasks.Count == 1 && !first.IsCompleted && first.Title == "完成需求调研", "invalid commands preserve existing project state");
+
+        store.StartActivity("记录仍在进行", new List<string> { "工作" }, now.AddHours(4));
+        CheckWriteFailure(store, delegate { store.AddProject("不得保存", now); }, "add project failure");
+        CheckWriteFailure(store, delegate { store.RenameProject(alpha.Id, "不得改名"); }, "rename project failure");
+        CheckWriteFailure(store, delegate { store.DeleteProject(alpha.Id); }, "delete project failure");
+        CheckWriteFailure(store, delegate { store.AddTask(alpha.Id, "不得保存", now.AddHours(5)); }, "add task failure");
+        CheckWriteFailure(store, delegate { store.RenameTask(alpha.Id, first.Id, "不得改名"); }, "rename task failure");
+        CheckWriteFailure(store, delegate { store.SetTaskCompleted(alpha.Id, first.Id, true, now.AddHours(5)); }, "complete task failure");
+        store.SetTaskCompleted(alpha.Id, first.Id, true, now.AddHours(5));
+        CheckWriteFailure(store, delegate { store.SetTaskCompleted(alpha.Id, first.Id, false, now.AddHours(6)); }, "reopen task failure");
+        CheckWriteFailure(store, delegate { store.DeleteTask(alpha.Id, first.Id); }, "delete task failure");
+        Check(store.Data.Running != null && store.Data.Running.EventName == "记录仍在进行", "task writes preserve active timer");
+        store.Stop(now.AddHours(6));
+        store.DeleteTask(alpha.Id, first.Id);
+        store.DeleteProject(beta.Id);
+        store = new DataStore(directory);
+        Check(store.Data.Projects.Count == 1 && store.Data.Projects[0].Id == alpha.Id && store.Data.Projects[0].Tasks.Count == 1 && store.Data.Projects[0].Tasks[0].Id == second.Id, "deletions persist and leave unrelated tasks intact");
+        Check(store.Data.Records.Count == 1 && store.Data.Records[0].EventName == "记录仍在进行", "task mutations preserve time records");
+        var maximum = store.AddProject(new string('p', 80), now);
+        Check(store.AddTask(maximum.Id, new string('t', 160), now).Title.Length == 160, "maximum project and task name lengths accepted");
+
+        string legacyDirectory = Path.Combine(root, "legacy-projects");
+        var legacy = new DataStore(legacyDirectory);
+        legacy.StartActivity("历史活动", new List<string> { "工作" }, now);
+        legacy.Stop(now.AddMinutes(1));
+        legacy.StartActivity("进行中的活动", new List<string> { "学习" }, now.AddMinutes(2));
+        var serializer = new JavaScriptSerializer();
+        var legacyObject = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(legacy.FilePath, Encoding.UTF8));
+        legacyObject.Remove("Projects");
+        File.WriteAllText(legacy.FilePath, serializer.Serialize(legacyObject), new UTF8Encoding(false));
+        var migrated = new DataStore(legacyDirectory);
+        Check(migrated.Data.Projects != null && migrated.Data.Projects.Count == 0, "missing projects in old JSON migrate to an empty list");
+        Check(migrated.Data.Records.Count == 1 && migrated.Data.Running.EventName == "进行中的活动" && migrated.Data.PresetTags.SequenceEqual(legacy.Data.PresetTags), "project migration retains historical records active timer and preset tags");
+        migrated.AddProject("迁移后新增", now);
+        Check(new DataStore(legacyDirectory).Data.Projects[0].Name == "迁移后新增", "migrated project list persists on next change");
+
+        CheckInvalidTaskFile(root, "null-projects", delegate(AppData data) { data.Projects = null; });
+        CheckInvalidTaskFile(root, "null-project", delegate(AppData data) { data.Projects.Add(null); });
+        CheckInvalidTaskFile(root, "duplicate-project", delegate(AppData data) { data.Projects.Add(data.Projects[0]); });
+        CheckInvalidTaskFile(root, "empty-project-id", delegate(AppData data) { data.Projects[0].Id = ""; });
+        CheckInvalidTaskFile(root, "invalid-project-date", delegate(AppData data) { data.Projects[0].CreatedUtc = DateTime.MinValue; });
+        CheckInvalidTaskFile(root, "null-tasks", delegate(AppData data) { data.Projects[0].Tasks = null; });
+        CheckInvalidTaskFile(root, "null-task", delegate(AppData data) { data.Projects[0].Tasks.Add(null); });
+        CheckInvalidTaskFile(root, "duplicate-task", delegate(AppData data) { data.Projects[0].Tasks.Add(data.Projects[0].Tasks[0]); });
+        CheckInvalidTaskFile(root, "empty-task-id", delegate(AppData data) { data.Projects[0].Tasks[0].Id = ""; });
+        CheckInvalidTaskFile(root, "invalid-task-date", delegate(AppData data) { data.Projects[0].Tasks[0].CreatedUtc = DateTime.MinValue; });
+        CheckInvalidTaskFile(root, "completion-without-time", delegate(AppData data) { data.Projects[0].Tasks[0].IsCompleted = true; });
+        CheckInvalidTaskFile(root, "time-without-completion", delegate(AppData data) { data.Projects[0].Tasks[0].CompletedUtc = DateTime.UtcNow; });
+        CheckInvalidTaskFile(root, "completion-before-creation", delegate(AppData data) { ProjectTask task = data.Projects[0].Tasks[0]; task.IsCompleted = true; task.CompletedUtc = task.CreatedUtc.AddMinutes(-1); });
+    }
+
     public static int Main(string[] args)
     {
         try
@@ -169,6 +298,7 @@ internal static class StorageTests
             activityTransaction.StartActivity("成功重试", new List<string> { "学习" }, start);
             activityTransaction.Stop(start.AddMinutes(5));
             Check(new DataStore(Path.Combine(root, "activity-transaction")).Data.Records[0].EventName == "成功重试", "free-text start retries after save failure");
+            CheckProjects(root, start);
             Console.WriteLine("PASS: " + checks + " storage checks. Test data: " + root);
             return 0;
         }

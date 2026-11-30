@@ -1,5 +1,6 @@
 param(
-    [switch]$Test
+    [switch]$Test,
+    [string]$OutputDirectory = 'dist'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,7 +22,7 @@ if ($sources.Count -eq 0) {
     throw 'No C# source files were found in src.'
 }
 
-$distributionDirectory = Join-Path $projectRoot 'dist'
+$distributionDirectory = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($projectRoot, $OutputDirectory))
 [System.IO.Directory]::CreateDirectory($distributionDirectory) | Out-Null
 $executable = Join-Path $distributionDirectory 'TimeTrace.exe'
 $references = @(
@@ -81,4 +82,4 @@ if ($Test) {
     Write-Host 'Storage tests passed.'
 }
 
-Write-Host 'Done. Open dist\TimeTrace.exe to start the application. Existing Data files are preserved.'
+Write-Host ('Done. Open ' + $executable + ' to start the application. Existing Data files are preserved.')

@@ -1,12 +1,16 @@
-# TimeTrace 时间记录 · v1.1
+# TimeTrace 时间记录与任务管理 · v1.2
 
-一个轻量的 Windows 桌面时间记录应用。自由输入正在做的事、点选标签，单击开始，完成后单击结束。单个 EXE 即可运行，记录保存在本机。
+一个轻量的 Windows 桌面时间记录与任务管理应用。在 TimeTrace 页面自由记录活动时间，在 TaskTrace 页面管理项目和子任务。单个 EXE 即可运行，数据保存在本机。
 
 ## 启动
 
-解压项目根目录的 `TimeTrace-Windows-v1.1.zip`，双击解压后的 `TimeTrace.exe`。开发目录中也可以直接双击 `dist\TimeTrace.exe`。
+解压项目根目录的 `TimeTrace-Windows-v1.2.zip`，双击解压后的 `TimeTrace.exe`。本次本机新版位于 `dist\v1.2\TimeTrace.exe`，因为原 `dist\TimeTrace.exe` 正在运行，未直接覆盖。
+
+沿用已有数据时，请从菜单退出旧版并备份 `Data`，再用新版 EXE 替换原程序，保留原有 `Data` 文件夹。直接在新目录启动会使用该目录自己的 `Data`。
 
 目标环境为 Windows 10 / 11，使用系统 .NET Framework 4.x。无需安装器、Python、Node.js 或 .NET SDK，无需联网或登录账号。
+
+窗口顶部可切换 **TimeTrace** 和 **TaskTrace** 两个主页面；切换到 TaskTrace 时，TimeTrace 中已经开始的计时继续运行。本版没有新增运行依赖。
 
 ## 日常使用
 
@@ -18,6 +22,16 @@
 
 标签区域的“管理”或“··· → 管理预设标签”可添加、移除常用标签，最多保留 24 个预设标签；修改后点击“保存标签”。移除预设不会删除历史记录中的标签。请先结束当前计时，再管理预设标签。
 
+## TaskTrace 项目与子任务
+
+1. 点击窗口顶部的 **TaskTrace**，新增一个项目，例如“准备旅行”或“完成周报”。
+2. 在项目下添加子任务。每个项目支持一级子任务，不支持继续嵌套。
+3. 勾选子任务即可标记完成，取消勾选可恢复为未完成；项目同步显示已完成数量和进度百分比。
+4. 使用完成状态筛选查看全部、已完成或未完成的子任务。
+5. 项目和子任务都可以重命名或删除；删除前会要求确认。删除项目会同时删除其子任务。
+
+任务变更自动保存，无需单独点击保存。任务完成状态与时间记录独立；切换页面、添加或完成任务不会结束正在进行的计时。
+
 ## 关闭窗口与退出
 
 - 点击窗口右上角 **X**，默认收起到系统托盘，应用继续在后台运行，当前活动继续计时。
@@ -27,11 +41,12 @@
 
 ## 数据、升级与备份
 
-- 数据保存在 `TimeTrace.exe` 旁的 `Data` 文件夹中，不依赖云端服务。
-- v1.1 兼容旧版 `Data` 文件夹。升级前从菜单明确退出旧版、备份 `Data`，再替换程序；保留原有 `Data` 文件夹即可继续使用已有记录。
+- 数据保存在 `TimeTrace.exe` 旁的 `Data\timetrace.json` 中，不依赖云端服务。v1.2 在同一文件中新增 `Projects` 字段，自动保存项目及子任务。
+- v1.2 可读取旧版数据。升级前从菜单明确退出旧版、备份完整的 `Data` 文件夹，再替换程序；只需保留原有 `Data` 文件夹即可继续使用已有记录。
+- 升级后不要再用旧版程序写入这份数据：旧版不认识 `Projects` 字段，保存时可能丢失项目和子任务。需要回退时，请使用升级前的备份。
 - 搬迁应用时，将 `TimeTrace.exe` 和 `Data` 文件夹一起复制。
 - 备份前从菜单选择退出，不要仅点击 X。随后复制完整的 `Data` 文件夹；覆盖恢复前保留当前文件夹的副本。
-- CSV 用于查看和分析已完成记录，不包含恢复应用所需的完整状态；完整备份请复制 `Data` 文件夹。
+- CSV 用于查看和分析已完成的时间记录，不包含 TaskTrace 项目、子任务或恢复应用所需的完整状态；完整备份请复制 `Data` 文件夹。
 - 建议放在有写入权限的位置，例如用户文件夹，避免放在 `Program Files` 等受保护目录。
 
 ## 从源代码构建
@@ -43,6 +58,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
 脚本使用系统 .NET Framework 的 C# 编译器，不需要下载 NuGet 依赖。构建完成后双击 `dist\TimeTrace.exe`。重新构建前请从菜单退出正在运行的应用；构建不会覆盖或删除已有的 `dist\Data`。
+
+旧版仍在运行时，可以输出到独立目录：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Test -OutputDirectory 'dist\v1.2'
+```
 
 也可以在资源管理器中右键 `build.ps1`，选择“使用 PowerShell 运行”。Windows 默认不会通过双击执行 `.ps1` 脚本。
 
@@ -56,19 +77,21 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Test
 
 ## 本次验证
 
-此前的 v1.1 构建已在 Windows 桌面实测：开始计时、停止并保存、多标签记录保存，以及添加预设标签。`build.ps1 -Test` 已成功运行，63 项存储检查通过。测试数据与交付版的 `Data` 目录隔离。
+v1.2 已编译并通过 149 项存储检查，覆盖旧数据升级、项目与任务增删改、完成与取消完成的持久化、跨项目隔离，以及写入失败时的回滚。
 
-最后一次重编译的主程序被当前电脑的应用控制策略阻止启动，因此最终界面微调与托盘恢复的端到端验证未完成。未修改系统安全设置。上述结果仅覆盖已执行的检查，不代表所有界面路径均已完成验证。
+已在 Windows 桌面实测新建项目、添加两个子任务、勾选后显示 1/2 和 50%、取消完成、已完成筛选、跨页面持续计时，以及退出时结束并保存。核对隔离测试 JSON：1 个项目、2 个任务、1 个已完成任务、1 条时间记录；未混入交付包或实际用户数据。
+
+本次主程序已成功启动并完成上述检查。发布包仍未添加代码签名；此前本机 Smart App Control 曾拦截未签名构建，本次未修改系统安全设置。
 
 ## 设计与项目文件
 
 界面采用浅色、简洁的桌面布局，设计参考：[Linear — Behind the latest design refresh](https://linear.app/now/behind-the-latest-design-refresh)。
 
 - `src`：C# 桌面应用源码与 Windows manifest。
-- `tests\StorageTests.cs`：存储、计时状态、标签和时间计算等检查。
+- `tests\StorageTests.cs`：存储、计时状态、标签、任务及时间计算等检查。
 - `build.ps1`：构建与测试入口。
-- `dist\TimeTrace.exe`：开发构建产物。
+- `dist\TimeTrace.exe`：默认开发构建产物；本次新版位于 `dist\v1.2\TimeTrace.exe`。
 - `dist\使用说明.txt`：随便携版交付的使用说明。
-- `TimeTrace-Windows-v1.1.zip`：便携版发布包。
+- `TimeTrace-Windows-v1.2.zip`：便携版发布包。
 
 本版聚焦本地个人记录，尚未提供跨设备同步。

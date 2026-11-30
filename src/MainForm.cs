@@ -29,6 +29,14 @@ namespace TimeTrace
         private readonly ActionButton menuButton = new ActionButton(false);
         private readonly ActionButton manageTags = new ActionButton(false);
         private readonly ActionButton nextDay = new ActionButton(false);
+        private readonly Label brand = Theme.Label("TimeTrace", 17, Theme.Ink, true);
+        private readonly Label backgroundTimer = Theme.Label("", 8, Theme.Accent, false);
+        private readonly ActionButton timeNavigation = new ActionButton(false);
+        private readonly ActionButton taskNavigation = new ActionButton(false);
+        private readonly Panel pages = new Panel();
+        private Control timePage;
+        private TaskTraceView taskPage;
+        private bool showingTasks;
         private readonly WindowLifetime lifetime;
         private DateTime selectedDay = DateTime.Today;
         private DateTime lastToday = DateTime.Today;
@@ -39,12 +47,12 @@ namespace TimeTrace
             SuspendLayout();
             store = dataStore; Text = "TimeTrace"; Font = Theme.Font(9, false);
             AutoScaleDimensions = new SizeF(96F, 96F); AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(580, 704); MinimumSize = new Size(540, 650); MaximizeBox = false;
+            ClientSize = new Size(760, 740); MinimumSize = new Size(680, 680); MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen; BackColor = Theme.Background; KeyPreview = true;
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             BuildLayout();
             lifetime = new WindowLifetime(this, store, StopRecording, true);
-            BuildMenu(); RefreshSuggestions(); SyncRunning(); RefreshTags(); RefreshRecords();
+            BuildMenu(); RefreshSuggestions(); SyncRunning();
             ticker.Interval = 1000; ticker.Tick += Tick; ticker.Start();
             Shown += delegate
             {
@@ -54,7 +62,7 @@ namespace TimeTrace
             };
             KeyDown += delegate(object sender, KeyEventArgs args)
             {
-                if (args.Control && args.KeyCode == Keys.Enter) { args.SuppressKeyPress = true; ToggleTimer(this, EventArgs.Empty); }
+                if (!showingTasks && args.Control && args.KeyCode == Keys.Enter) { args.SuppressKeyPress = true; ToggleTimer(this, EventArgs.Empty); }
             };
             FormClosed += delegate { ticker.Dispose(); hints.Dispose(); menu.Dispose(); lifetime.Dispose(); };
             ResumeLayout(true);
@@ -62,18 +70,40 @@ namespace TimeTrace
         public void RestoreFromBackground() { lifetime.Restore(); }
         private void BuildLayout()
         {
-            TableLayoutPanel root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(24, 12, 24, 10), ColumnCount = 1, RowCount = 5 };
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 52)); root.RowStyles.Add(new RowStyle(SizeType.Absolute, 272));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 76)); root.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); root.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
-            Controls.Add(root);
+            TableLayoutPanel shell = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(24, 12, 24, 10), ColumnCount = 1, RowCount = 3 };
+            shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 52));
+            shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
+            shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            Controls.Add(shell);
             TableLayoutPanel header = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = Padding.Empty };
             header.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 100)); header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 34));
-            Label brand = Theme.Label("TimeTrace", 16, Theme.Ink, true); brand.Font = new Font("Segoe UI", 17, FontStyle.Bold);
+            brand.Font = new Font("Segoe UI", 17, FontStyle.Bold);
             header.Controls.Add(brand, 0, 0);
             headerDate.Text = DateTime.Today.ToString("MM 月 dd 日"); headerDate.TextAlign = ContentAlignment.MiddleRight; headerDate.Padding = new Padding(0, 0, 10, 0); header.Controls.Add(headerDate, 1, 0);
             menuButton.Text = "···"; menuButton.Ghost = true; menuButton.Font = new Font("Segoe UI", 15); menuButton.Dock = DockStyle.Fill; menuButton.Margin = new Padding(0, 9, 0, 9); menuButton.AccessibleName = "更多选项";
-            menuButton.Click += delegate { menu.Show(menuButton, new Point(0, menuButton.Height)); }; header.Controls.Add(menuButton, 2, 0); root.Controls.Add(header, 0, 0);
+            menuButton.Click += delegate { menu.Show(menuButton, new Point(0, menuButton.Height)); }; header.Controls.Add(menuButton, 2, 0); shell.Controls.Add(header, 0, 0);
+
+            TableLayoutPanel navigationBar = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = new Padding(0, 0, 0, 12) };
+            navigationBar.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            navigationBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 164));
+            navigationBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 164));
+            navigationBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            timeNavigation.Text = "TimeTrace · 时间"; timeNavigation.Dock = DockStyle.Fill; timeNavigation.Margin = new Padding(0, 0, 8, 0); timeNavigation.AccessibleName = "TimeTrace 时间记录页面";
+            taskNavigation.Text = "TaskTrace · 任务"; taskNavigation.Dock = DockStyle.Fill; taskNavigation.Margin = new Padding(0, 0, 8, 0); taskNavigation.AccessibleName = "TaskTrace 项目任务页面";
+            timeNavigation.Click += delegate { ShowPage(false); }; taskNavigation.Click += delegate { ShowPage(true); };
+            backgroundTimer.TextAlign = ContentAlignment.MiddleRight; backgroundTimer.Cursor = Cursors.Hand; backgroundTimer.AccessibleName = "后台计时状态";
+            backgroundTimer.Click += delegate { ShowPage(false); };
+            navigationBar.Controls.Add(timeNavigation, 0, 0); navigationBar.Controls.Add(taskNavigation, 1, 0); navigationBar.Controls.Add(backgroundTimer, 2, 0);
+            shell.Controls.Add(navigationBar, 0, 1);
+            pages.Dock = DockStyle.Fill; pages.Margin = Padding.Empty; shell.Controls.Add(pages, 0, 2);
+
+            TableLayoutPanel root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Margin = Padding.Empty };
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 272)); root.RowStyles.Add(new RowStyle(SizeType.Absolute, 76));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); root.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+            timePage = root; pages.Controls.Add(timePage);
 
             Card composer = new Card { Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(20, 15, 20, 13) };
             TableLayoutPanel form = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Margin = Padding.Empty };
@@ -94,7 +124,7 @@ namespace TimeTrace
             clock.Font = new Font("Segoe UI", 28, FontStyle.Regular); timer.Controls.Add(clock, 0, 0); timer.Controls.Add(status, 0, 1);
             toggle.Text = "开始记录"; toggle.Font = Theme.Font(10, false); toggle.Dock = DockStyle.Fill; toggle.Margin = new Padding(0, 8, 0, 7); toggle.AccessibleName = "开始或结束记录"; toggle.Click += ToggleTimer;
             hints.SetToolTip(toggle, "Ctrl + Enter 也可开始或结束记录"); timer.Controls.Add(toggle, 1, 0); timer.SetRowSpan(toggle, 2); form.Controls.Add(timer, 0, 4);
-            composer.Controls.Add(form); root.Controls.Add(composer, 0, 1);
+            composer.Controls.Add(form); root.Controls.Add(composer, 0, 0);
 
             TableLayoutPanel heading = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, Margin = new Padding(0, 16, 0, 9) };
             heading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); heading.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 170));
@@ -106,13 +136,27 @@ namespace TimeTrace
             nextDay.Text = "›"; nextDay.Ghost = true; nextDay.Width = 30; nextDay.Height = 27; nextDay.Margin = Padding.Empty; nextDay.AccessibleName = "后一天";
             prev.Click += delegate { selectedDay = selectedDay.AddDays(-1); RefreshRecords(); }; today.Click += delegate { selectedDay = DateTime.Today; RefreshRecords(); };
             nextDay.Click += delegate { if (selectedDay < DateTime.Today) { selectedDay = selectedDay.AddDays(1); RefreshRecords(); } };
-            navigation.Controls.AddRange(new Control[] { nextDay, today, prev }); heading.Controls.Add(navigation, 1, 0); dayTotal.TextAlign = ContentAlignment.MiddleRight; heading.Controls.Add(dayTotal, 1, 1); root.Controls.Add(heading, 0, 2);
+            navigation.Controls.AddRange(new Control[] { nextDay, today, prev }); heading.Controls.Add(navigation, 1, 0); dayTotal.TextAlign = ContentAlignment.MiddleRight; heading.Controls.Add(dayTotal, 1, 1); root.Controls.Add(heading, 0, 1);
             records.Dock = DockStyle.Fill; records.FlowDirection = FlowDirection.TopDown; records.WrapContents = false; records.AutoScroll = true; records.BackColor = Color.White; records.Margin = Padding.Empty;
-            records.SizeChanged += delegate { ResizeRows(); }; root.Controls.Add(records, 0, 3);
+            records.SizeChanged += delegate { ResizeRows(); }; root.Controls.Add(records, 0, 2);
             TableLayoutPanel bottom = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = new Padding(0, 5, 0, 0) };
             bottom.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 140));
-            bottom.Controls.Add(footer, 0, 0); Label hint = Theme.Label("双击记录可编辑", 8, Theme.Muted, false); hint.TextAlign = ContentAlignment.MiddleRight; bottom.Controls.Add(hint, 1, 0); root.Controls.Add(bottom, 0, 4);
+            bottom.Controls.Add(footer, 0, 0); Label hint = Theme.Label("双击记录可编辑", 8, Theme.Muted, false); hint.TextAlign = ContentAlignment.MiddleRight; bottom.Controls.Add(hint, 1, 0); root.Controls.Add(bottom, 0, 3);
+            taskPage = new TaskTraceView(store) { Dock = DockStyle.Fill, Margin = Padding.Empty, Visible = false };
+            pages.Controls.Add(taskPage);
+            ShowPage(false);
+        }
+        private void ShowPage(bool tasks)
+        {
+            showingTasks = tasks;
+            timePage.Visible = !tasks; taskPage.Visible = tasks;
+            (tasks ? (Control)taskPage : timePage).BringToFront();
+            timeNavigation.Selected = !tasks; taskNavigation.Selected = tasks;
+            timeNavigation.Invalidate(); taskNavigation.Invalidate();
+            brand.Text = tasks ? "TaskTrace" : "TimeTrace";
+            if (tasks) { if (IsHandleCreated) taskPage.RefreshView(); }
+            else if (IsHandleCreated) { RefreshRecords(); if (store.Data.Running == null) input.Editor.Focus(); }
         }
         private void BuildMenu()
         {
@@ -192,10 +236,14 @@ namespace TimeTrace
         {
             UpdateClock();
             if (DateTime.Today != lastToday) { if (selectedDay == lastToday) selectedDay = DateTime.Today; lastToday = DateTime.Today; headerDate.Text = DateTime.Today.ToString("MM 月 dd 日"); RefreshRecords(); }
-            if (!Visible || WindowState == FormWindowState.Minimized) return;
+            if (!Visible || WindowState == FormWindowState.Minimized || showingTasks) return;
             UpdateSummary(); foreach (Control control in records.Controls) { RecordView row = control as RecordView; if (row != null && row.Running) { row.Record.EndUtc = DateTime.UtcNow; row.Invalidate(); } }
         }
-        private void UpdateClock() { clock.Text = store.Data.Running == null ? "00:00:00" : Theme.Duration(DateTime.UtcNow - store.Data.Running.StartUtc); }
+        private void UpdateClock()
+        {
+            clock.Text = store.Data.Running == null ? "00:00:00" : Theme.Duration(DateTime.UtcNow - store.Data.Running.StartUtc);
+            backgroundTimer.Text = store.Data.Running == null ? "" : "正在计时  " + clock.Text;
+        }
         private TimeRecord RunningAsRecord()
         {
             RunningRecord r = store.Data.Running; return r == null ? null : new TimeRecord { Id = "running", EventId = r.EventId, EventName = r.EventName, Tags = r.Tags, StartUtc = r.StartUtc, EndUtc = DateTime.UtcNow };

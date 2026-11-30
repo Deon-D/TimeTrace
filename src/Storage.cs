@@ -34,6 +34,23 @@ namespace TimeTrace
         public DateTime StartUtc;
     }
 
+    public class TaskProject
+    {
+        public string Id;
+        public string Name;
+        public DateTime CreatedUtc;
+        public List<ProjectTask> Tasks;
+    }
+
+    public class ProjectTask
+    {
+        public string Id;
+        public string Title;
+        public DateTime CreatedUtc;
+        public bool IsCompleted;
+        public DateTime? CompletedUtc;
+    }
+
     public class AppData
     {
         public int Version;
@@ -42,6 +59,8 @@ namespace TimeTrace
         public RunningRecord Running;
         public List<string> KnownTags;
         public List<string> PresetTags;
+        // Missing in older JSON files; an explicit null is still invalid data.
+        public List<TaskProject> Projects = new List<TaskProject>();
     }
 
     public sealed class DataStore
@@ -180,6 +199,62 @@ namespace TimeTrace
                 running.StartUtc = Utc(running.StartUtc);
                 ValidateTagList(running.Tags, true);
             }
+            ValidateProjects(data.Projects);
+        }
+
+        private static void ValidateProjects(List<TaskProject> projects)
+        {
+            if (projects == null) throw new InvalidDataException("项目数据不完整。");
+            var projectIds = new HashSet<string>(StringComparer.Ordinal);
+            var taskIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (TaskProject project in projects)
+            {
+                if (project == null || String.IsNullOrWhiteSpace(project.Id) || !projectIds.Add(project.Id) ||
+                    !IsValidTaskText(project.Name, 80) || project.Tasks == null || project.CreatedUtc == DateTime.MinValue)
+                    throw new InvalidDataException("项目数据无效；项目名称应为 1 到 80 个字符。");
+                project.CreatedUtc = Utc(project.CreatedUtc);
+                if (project.CreatedUtc == DateTime.MinValue) throw new InvalidDataException("项目创建时间无效。");
+                foreach (ProjectTask task in project.Tasks)
+                {
+                    if (task == null || String.IsNullOrWhiteSpace(task.Id) || !taskIds.Add(task.Id) ||
+                        !IsValidTaskText(task.Title, 160) || task.CreatedUtc == DateTime.MinValue)
+                        throw new InvalidDataException("子任务数据无效；任务名称应为 1 到 160 个字符。");
+                    task.CreatedUtc = Utc(task.CreatedUtc);
+                    if (task.CreatedUtc < project.CreatedUtc)
+                        throw new InvalidDataException("任务创建时间不能早于项目创建时间。");
+                    if (task.IsCompleted != task.CompletedUtc.HasValue)
+                        throw new InvalidDataException("任务完成状态与完成时间不一致。");
+                    if (task.CompletedUtc.HasValue)
+                    {
+                        task.CompletedUtc = Utc(task.CompletedUtc.Value);
+                        if (task.CompletedUtc.Value < task.CreatedUtc)
+                            throw new InvalidDataException("任务完成时间不能早于创建时间。");
+                    }
+                }
+            }
+        }
+
+        private static bool IsValidTaskText(string text, int maximum)
+        {
+            return !String.IsNullOrWhiteSpace(text) && text.Length <= maximum && !text.Any(Char.IsControl);
+        }
+
+        private static string TaskText(string text, int maximum, string label)
+        {
+            if (text != null && text.Any(Char.IsControl))
+                throw new ArgumentException(label + "不能包含换行、制表符等控制字符。");
+            string trimmed = (text ?? "").Trim();
+            if (!IsValidTaskText(trimmed, maximum))
+                throw new ArgumentException("请输入 1 到 " + maximum + " 个字符的" + label + "。");
+            return trimmed;
+        }
+
+        private static DateTime TaskTime(DateTime nowUtc)
+        {
+            if (nowUtc == DateTime.MinValue) throw new ArgumentException("创建或完成时间无效。");
+            DateTime result = Utc(nowUtc);
+            if (result == DateTime.MinValue) throw new ArgumentException("创建或完成时间无效。");
+            return result;
         }
 
         private static void ValidateTagList(List<string> tags, bool limitCount)
@@ -273,6 +348,101 @@ namespace TimeTrace
             Data.PresetTags = normalized;
             try { Save(); }
             catch { Data.PresetTags = previous; throw; }
+        }
+
+        public TaskProject AddProject(string name, DateTime nowUtc)
+        {
+            var project = new TaskProject
+            {
+                Id = Guid.NewGuid().ToString("N"), Name = TaskText(name, 80, "项目名称"),
+                CreatedUtc = TaskTime(nowUtc), Tasks = new List<ProjectTask>()
+            };
+            Data.Projects.Add(project);
+            try { Save(); }
+            catch { Data.Projects.Remove(project); throw; }
+            return project;
+        }
+
+        public void RenameProject(string projectId, string name)
+        {
+            TaskProject project = FindProject(projectId);
+            string previous = project.Name;
+            project.Name = TaskText(name, 80, "项目名称");
+            try { Save(); }
+            catch { project.Name = previous; throw; }
+        }
+
+        public void DeleteProject(string projectId)
+        {
+            TaskProject project = FindProject(projectId);
+            int index = Data.Projects.IndexOf(project);
+            Data.Projects.RemoveAt(index);
+            try { Save(); }
+            catch { Data.Projects.Insert(index, project); throw; }
+        }
+
+        public ProjectTask AddTask(string projectId, string title, DateTime nowUtc)
+        {
+            TaskProject project = FindProject(projectId);
+            var task = new ProjectTask
+            {
+                Id = Guid.NewGuid().ToString("N"), Title = TaskText(title, 160, "任务名称"),
+                CreatedUtc = TaskTime(nowUtc)
+            };
+            if (task.CreatedUtc < project.CreatedUtc)
+                throw new ArgumentException("系统时间早于项目创建时间，请检查系统时钟后重试。");
+            project.Tasks.Add(task);
+            try { Save(); }
+            catch { project.Tasks.Remove(task); throw; }
+            return task;
+        }
+
+        public void RenameTask(string projectId, string taskId, string title)
+        {
+            ProjectTask task = FindTask(FindProject(projectId), taskId);
+            string previous = task.Title;
+            task.Title = TaskText(title, 160, "任务名称");
+            try { Save(); }
+            catch { task.Title = previous; throw; }
+        }
+
+        public void SetTaskCompleted(string projectId, string taskId, bool completed, DateTime nowUtc)
+        {
+            ProjectTask task = FindTask(FindProject(projectId), taskId);
+            if (task.IsCompleted == completed) return;
+            DateTime? completedAt = completed ? (DateTime?)TaskTime(nowUtc) : null;
+            if (completedAt.HasValue && completedAt.Value < task.CreatedUtc)
+                throw new ArgumentException("系统时间早于任务创建时间，请检查系统时钟后重试。");
+            bool previousState = task.IsCompleted;
+            DateTime? previousTime = task.CompletedUtc;
+            task.IsCompleted = completed;
+            task.CompletedUtc = completedAt;
+            try { Save(); }
+            catch { task.IsCompleted = previousState; task.CompletedUtc = previousTime; throw; }
+        }
+
+        public void DeleteTask(string projectId, string taskId)
+        {
+            TaskProject project = FindProject(projectId);
+            ProjectTask task = FindTask(project, taskId);
+            int index = project.Tasks.IndexOf(task);
+            project.Tasks.RemoveAt(index);
+            try { Save(); }
+            catch { project.Tasks.Insert(index, task); throw; }
+        }
+
+        private TaskProject FindProject(string projectId)
+        {
+            TaskProject project = Data.Projects.FirstOrDefault(p => p.Id == projectId);
+            if (project == null) throw new ArgumentException("项目已不存在，请刷新后重试。");
+            return project;
+        }
+
+        private static ProjectTask FindTask(TaskProject project, string taskId)
+        {
+            ProjectTask task = project.Tasks.FirstOrDefault(t => t.Id == taskId);
+            if (task == null) throw new ArgumentException("当前项目中没有此任务，请刷新后重试。");
+            return task;
         }
 
         public TimeRecord Stop(DateTime nowUtc)
