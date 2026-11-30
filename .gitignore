@@ -1,0 +1,9 @@
+/build/
+/dist/
+Data/
+.env
+.env.*
+*.pdb
+*.user
+*.suo
+.vs/
