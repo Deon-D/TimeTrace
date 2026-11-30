@@ -415,8 +415,8 @@ namespace TimeTrace
             if (dueUtc.HasValue)
             {
                 DateTime local = dueUtc.Value.ToLocalTime();
-                dueText = "· " + local.ToString(local.Year == nowUtc.ToLocalTime().Year ? "MM-dd HH:mm" : "yyyy-MM-dd HH:mm");
-                fullDueText = "计划完成 " + local.ToString("yyyy-MM-dd HH:mm");
+                dueText = "· " + local.ToString(local.Year == nowUtc.ToLocalTime().Year ? "MM-dd" : "yyyy-MM-dd");
+                fullDueText = "计划完成日期 " + local.ToString("yyyy-MM-dd");
             }
             bool changed = deadline.Text != dueText;
             deadline.Text = dueText;
@@ -522,12 +522,12 @@ namespace TimeTrace
             dueRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             dueRow.RowStyles.Add(new RowStyle(SizeType.Absolute, 35));
             dueRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            dueRow.Controls.Add(Theme.Label("计划完成时间", 10, Theme.Ink, false), 0, 0);
-            DateTimePicker due = new DateTimePicker { Format = DateTimePickerFormat.Custom, CustomFormat = "yyyy-MM-dd HH:mm", ShowCheckBox = true, Dock = DockStyle.Fill, Margin = new Padding(0, 5, 0, 0), Font = Theme.Font(10, false), AccessibleName = "计划完成时间" };
-            DateTime initialLocal = initialDueUtc.HasValue ? initialDueUtc.Value.ToLocalTime() : DateTime.Now.AddHours(1);
+            dueRow.Controls.Add(Theme.Label("计划完成日期", 10, Theme.Ink, false), 0, 0);
+            DateTimePicker due = new DateTimePicker { Format = DateTimePickerFormat.Custom, CustomFormat = "yyyy-MM-dd", ShowCheckBox = true, Dock = DockStyle.Fill, Margin = new Padding(0, 5, 0, 0), Font = Theme.Font(10, false), AccessibleName = "计划完成日期" };
+            DateTime initialLocal = initialDueUtc.HasValue ? initialDueUtc.Value.ToLocalTime().Date : DateTime.Today;
             due.Value = initialLocal < due.MinDate ? due.MinDate : initialLocal > due.MaxDate ? due.MaxDate : initialLocal;
             due.Checked = initialDueUtc.HasValue;
-            DateTime initialDisplayedDue = due.Value;
+            DateTime initialDisplayedDue = due.Value.Date;
             dueRow.Controls.Add(due, 1, 0);
             dueRow.Controls.Add(Theme.Label("取消勾选表示不设置", 8, Theme.Muted, false), 1, 1);
             root.Controls.Add(dueRow, 0, 3);
@@ -551,16 +551,9 @@ namespace TimeTrace
                 try
                 {
                     DateTime? dueUtc = initialDueUtc;
-                    if (due.Checked != initialDueUtc.HasValue || due.Value != initialDisplayedDue)
+                    if (due.Checked != initialDueUtc.HasValue || due.Value.Date != initialDisplayedDue)
                     {
-                        DateTime local = due.Value;
-                        local = new DateTime(local.Year, local.Month, local.Day, local.Hour, local.Minute, 0, DateTimeKind.Unspecified);
-                        if (due.Checked && TimeZoneInfo.Local.IsInvalidTime(local))
-                        {
-                            error.Text = "该时间因夏令时不存在，请选择其他时间。";
-                            return;
-                        }
-                        dueUtc = due.Checked ? (DateTime?)TimeZoneInfo.ConvertTimeToUtc(local) : null;
+                        dueUtc = due.Checked ? (DateTime?)DeadlineForDate(due.Value) : null;
                     }
                     saveValue(value, rank, dueUtc); DialogResult = DialogResult.OK; Close();
                 }
@@ -572,6 +565,19 @@ namespace TimeTrace
             AcceptButton = save; CancelButton = cancel;
             Shown += delegate { input.Focus(); input.SelectAll(); };
             ResumeLayout(true);
+        }
+
+        private static DateTime DeadlineForDate(DateTime selectedDate)
+        {
+            DateTime local = DateTime.SpecifyKind(selectedDate.Date, DateTimeKind.Unspecified);
+            // A midnight daylight-saving gap must not change the selected calendar date.
+            while (TimeZoneInfo.Local.IsInvalidTime(local))
+            {
+                local = local.AddMinutes(1);
+                if (local.Date != selectedDate.Date)
+                    throw new ArgumentException("所选日期在当前时区不存在，请选择其他日期。");
+            }
+            return TimeZoneInfo.ConvertTimeToUtc(local);
         }
     }
 }

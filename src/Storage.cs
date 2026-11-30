@@ -423,9 +423,9 @@ namespace TimeTrace
         private static DateTime? DueTime(DateTime? value)
         {
             if (!value.HasValue) return null;
-            if (value.Value == DateTime.MinValue) throw new ArgumentException("计划完成时间无效。");
+            if (value.Value == DateTime.MinValue) throw new ArgumentException("计划完成日期无效。");
             DateTime due = Utc(value.Value);
-            if (due == DateTime.MinValue) throw new ArgumentException("计划完成时间无效。");
+            if (due == DateTime.MinValue) throw new ArgumentException("计划完成日期无效。");
             return due;
         }
 
@@ -652,13 +652,19 @@ namespace TimeTrace
 
         public static bool IsTaskOverdue(ProjectTask task, DateTime nowUtc)
         {
-            return task != null && task.DueUtc.HasValue && !task.IsCompleted && Utc(task.DueUtc.Value) < Utc(nowUtc);
+            return task != null && task.DueUtc.HasValue && !task.IsCompleted && IsDeadlinePast(task.DueUtc.Value, nowUtc);
         }
 
         public static bool IsProjectOverdue(TaskProject project, DateTime nowUtc)
         {
-            if (project == null || !project.DueUtc.HasValue || Utc(project.DueUtc.Value) >= Utc(nowUtc)) return false;
+            if (project == null || !project.DueUtc.HasValue || !IsDeadlinePast(project.DueUtc.Value, nowUtc)) return false;
             return project.Tasks == null || project.Tasks.Count == 0 || project.Tasks.Any(task => task == null || !task.IsCompleted);
+        }
+
+        private static bool IsDeadlinePast(DateTime dueUtc, DateTime nowUtc)
+        {
+            // Keep legacy UTC timestamps intact, but the whole local due date remains available.
+            return Utc(dueUtc).ToLocalTime().Date < Utc(nowUtc).ToLocalTime().Date;
         }
 
         public static double GetProjectProgress(TaskProject project)

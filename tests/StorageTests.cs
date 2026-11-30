@@ -277,26 +277,29 @@ internal static class StorageTests
         Check(!store.Data.AlwaysOnTop, "new database starts without always-on-top");
         DateTime localDue = now.AddMinutes(10).ToLocalTime();
         DateTime utcDue = localDue.ToUniversalTime();
+        DateTime firstDueMoment = localDue.Date.ToUniversalTime();
+        DateTime firstOverdueMoment = localDue.Date.AddDays(1).ToUniversalTime();
         TaskProject project = store.AddProject("计划项目", TaskPriority.High, localDue, now);
         ProjectTask task = store.AddTask(project.Id, "计划任务", TaskPriority.Low, localDue, now);
         Check(project.DueUtc == utcDue && project.DueUtc.Value.Kind == DateTimeKind.Utc && task.DueUtc == utcDue && task.DueUtc.Value.Kind == DateTimeKind.Utc, "local project and task deadlines normalize to UTC");
-        Check(!DataStore.IsTaskOverdue(task, utcDue.AddTicks(-1)) && !DataStore.IsTaskOverdue(task, utcDue) && DataStore.IsTaskOverdue(task, utcDue.AddTicks(1)), "task deadline uses strict earlier-than boundary");
-        Check(!DataStore.IsProjectOverdue(project, utcDue) && DataStore.IsProjectOverdue(project, utcDue.AddTicks(1)), "project deadline uses strict earlier-than boundary");
-        Check(DataStore.IsTaskOverdue(task, utcDue.AddMinutes(1).ToLocalTime()) && DataStore.IsProjectOverdue(project, utcDue.AddMinutes(1).ToLocalTime()), "overdue comparison accepts local current time");
+        Check(!DataStore.IsTaskOverdue(task, firstDueMoment.AddTicks(-1)) && !DataStore.IsTaskOverdue(task, firstDueMoment) && !DataStore.IsTaskOverdue(task, utcDue) && !DataStore.IsTaskOverdue(task, firstOverdueMoment.AddTicks(-1)) && DataStore.IsTaskOverdue(task, firstOverdueMoment), "task is due for the whole local day and becomes overdue at the next midnight");
+        Check(!DataStore.IsProjectOverdue(project, firstDueMoment) && !DataStore.IsProjectOverdue(project, utcDue) && !DataStore.IsProjectOverdue(project, firstOverdueMoment.AddTicks(-1)) && DataStore.IsProjectOverdue(project, firstOverdueMoment), "project is due for the whole local day and becomes overdue at the next midnight");
+        Check(!DataStore.IsTaskOverdue(task, localDue.AddTicks(1)) && !DataStore.IsProjectOverdue(project, localDue.AddTicks(1)) && DataStore.IsTaskOverdue(task, firstOverdueMoment.ToLocalTime()) && DataStore.IsProjectOverdue(project, firstOverdueMoment.ToLocalTime()), "overdue comparison accepts local current time and ignores legacy deadline hours");
         store.SetTaskCompleted(project.Id, task.Id, true, utcDue.AddMinutes(1));
-        Check(!DataStore.IsTaskOverdue(task, utcDue.AddMinutes(2)) && !DataStore.IsProjectOverdue(project, utcDue.AddMinutes(2)), "completed task and nonempty fully completed project are not overdue");
+        Check(!DataStore.IsTaskOverdue(task, firstOverdueMoment) && !DataStore.IsProjectOverdue(project, firstOverdueMoment), "completed task and nonempty fully completed project are not overdue");
         store.SetTaskCompleted(project.Id, task.Id, false, utcDue.AddMinutes(2));
-        Check(DataStore.IsTaskOverdue(task, utcDue.AddMinutes(2)) && DataStore.IsProjectOverdue(project, utcDue.AddMinutes(2)), "reopening a task restores overdue state for task and project");
+        Check(DataStore.IsTaskOverdue(task, firstOverdueMoment) && DataStore.IsProjectOverdue(project, firstOverdueMoment), "reopening a task restores overdue state for task and project");
         store.SetTaskCompleted(project.Id, task.Id, true, utcDue.AddMinutes(3));
         ProjectTask unplanned = store.AddTask(project.Id, "无期限任务", now);
-        Check(unplanned.DueUtc == null && !DataStore.IsTaskOverdue(unplanned, utcDue.AddYears(1)) && DataStore.IsProjectOverdue(project, utcDue.AddMinutes(4)), "task without deadline stays non-overdue while incomplete project remains overdue");
+        Check(unplanned.DueUtc == null && !DataStore.IsTaskOverdue(unplanned, utcDue.AddYears(1)) && DataStore.IsProjectOverdue(project, firstOverdueMoment), "task without deadline stays non-overdue while incomplete project remains overdue");
         TaskProject undated = store.AddProject("无期限项目", now);
         Check(undated.DueUtc == null && !DataStore.IsProjectOverdue(undated, utcDue.AddYears(1)), "legacy add API creates project without deadline");
-        TaskProject empty = store.AddProject("空项目", TaskPriority.Normal, now.AddMinutes(-1), now);
-        ProjectTask oldDeadline = store.AddTask(empty.Id, "过去的计划时间", TaskPriority.Normal, now.AddMinutes(-1), now);
+        TaskProject empty = store.AddProject("空项目", TaskPriority.Normal, now.AddDays(-1), now);
+        ProjectTask oldDeadline = store.AddTask(empty.Id, "过去的计划日期", TaskPriority.Normal, now.AddDays(-1), now);
         Check(DataStore.IsTaskOverdue(oldDeadline, now) && DataStore.IsProjectOverdue(empty, now), "past deadlines before creation are allowed and overdue");
         store.DeleteTask(empty.Id, oldDeadline.Id);
         Check(DataStore.IsProjectOverdue(empty, now), "empty project is incomplete for overdue calculation");
+        CheckDeadlineCalendarBoundaries();
 
         store.UpdateProject(project.Id, "已改项目", TaskPriority.Low);
         store.UpdateTask(project.Id, task.Id, "已改任务", TaskPriority.High);
@@ -358,13 +361,36 @@ internal static class StorageTests
         CheckInvalidTaskFile(root, "invalid-task-deadline", delegate(AppData data) { data.Projects[0].Tasks[0].DueUtc = DateTime.MinValue; });
     }
 
+    private static void CheckDeadlineCalendarBoundaries()
+    {
+        var dueDates = new[]
+        {
+            new DateTime(2026, 11, 30, 10, 30, 0, DateTimeKind.Local),
+            new DateTime(2026, 12, 31, 10, 30, 0, DateTimeKind.Local),
+            new DateTime(2028, 2, 29, 10, 30, 0, DateTimeKind.Local)
+        };
+        foreach (DateTime due in dueDates)
+        {
+            var task = new ProjectTask { DueUtc = due.ToUniversalTime() };
+            var project = new TaskProject { DueUtc = due.ToUniversalTime(), Tasks = new List<ProjectTask> { task } };
+            DateTime tomorrow = due.Date.AddDays(1);
+            string date = due.ToString("yyyy-MM-dd");
+            Check(!DataStore.IsTaskOverdue(task, tomorrow.AddTicks(-1)) && !DataStore.IsProjectOverdue(project, tomorrow.AddTicks(-1)), "end of due day remains available across calendar boundary " + date);
+            Check(DataStore.IsTaskOverdue(task, tomorrow) && DataStore.IsProjectOverdue(project, tomorrow), "local month year or leap-day rollover becomes overdue " + date);
+            Check(DataStore.IsTaskOverdue(task, tomorrow.ToUniversalTime()) && DataStore.IsProjectOverdue(project, tomorrow.ToUniversalTime()), "UTC current time agrees with local midnight across calendar boundary " + date);
+            task.IsCompleted = true;
+            Check(!DataStore.IsTaskOverdue(task, tomorrow.AddYears(1)) && !DataStore.IsProjectOverdue(project, tomorrow.AddYears(1)), "completion suppresses later overdue dates " + date);
+        }
+        Check(!DataStore.IsTaskOverdue(null, DateTime.UtcNow) && !DataStore.IsProjectOverdue(null, DateTime.UtcNow), "absent task and project are not overdue");
+    }
+
     private static void CheckTaskProgress(string root, DateTime now)
     {
         string directory = Path.Combine(root, "task-progress");
         var store = new DataStore(directory);
-        TaskProject project = store.AddProject("进展项目", TaskPriority.High, now.AddMinutes(-1), now);
+        TaskProject project = store.AddProject("进展项目", TaskPriority.High, now.AddDays(-1), now);
         Check(DataStore.GetProjectProgress(project) == 0, "empty project progress is zero");
-        ProjectTask first = store.AddTask(project.Id, "第一项", TaskPriority.High, now.AddMinutes(-1), now);
+        ProjectTask first = store.AddTask(project.Id, "第一项", TaskPriority.High, now.AddDays(-1), now);
         ProjectTask second = store.AddTask(project.Id, "第二项", now);
         Check(first.ProgressPercent == 0 && first.ProgressUpdates.Count == 0 && DataStore.GetProjectProgress(project) == 0, "new tasks start at zero progress without fabricated history");
         store.UpdateTaskProgress(project.Id, first.Id, 40, "第一行\r\n第二行\t备注", now.AddMinutes(1).ToLocalTime());
