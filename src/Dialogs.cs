@@ -12,7 +12,7 @@ namespace TimeTrace
         private readonly List<string> working;
         private readonly ListBox list = new ListBox();
         private readonly TextBox input = new TextBox();
-        private readonly Label count = Theme.Label("", 8, Theme.Muted, false);
+        private readonly Label count = Theme.Label("", 9, Theme.Muted, false);
 
         public TagDialog(DataStore dataStore)
         {
@@ -20,10 +20,8 @@ namespace TimeTrace
             store = dataStore;
             working = new List<string>(store.Data.PresetTags);
             Text = "管理预设标签";
-            Font = Theme.Font(9, false);
-            BackColor = Theme.Background;
-            ForeColor = Theme.Ink;
-            ClientSize = new Size(460, 500);
+            Theme.StyleDialog(this);
+            ClientSize = new Size(520, 560);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
@@ -31,67 +29,76 @@ namespace TimeTrace
             AutoScaleMode = AutoScaleMode.Dpi;
             AutoScaleDimensions = new SizeF(96F, 96F);
 
-            TableLayoutPanel root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(24), ColumnCount = 1, RowCount = 7 };
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+            TableLayoutPanel root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(24), ColumnCount = 1, RowCount = 7, AutoScroll = true };
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
-            root.Controls.Add(Theme.Label("预设标签", 14, Theme.Ink, true), 0, 0);
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+            root.Controls.Add(Theme.Label("预设标签", 18, Theme.Ink, true), 0, 0);
             root.Controls.Add(Theme.Label("添加常用标签，记录时直接点选。", 9, Theme.Muted, false), 0, 1);
 
             TableLayoutPanel entry = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = Padding.Empty };
             entry.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            entry.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 80));
+            entry.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 88));
+            entry.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            Theme.StyleInput(input);
             input.Dock = DockStyle.Fill;
-            input.Font = Theme.Font(10, false);
-            input.BackColor = Theme.Background;
-            input.ForeColor = Theme.Ink;
-            input.BorderStyle = BorderStyle.FixedSingle;
-            input.Margin = new Padding(0, 6, 10, 0);
+            input.BorderStyle = BorderStyle.None;
+            input.Margin = Padding.Empty;
             input.MaxLength = 800;
             input.AccessibleName = "新标签名称";
             input.KeyDown += delegate(object sender, KeyEventArgs e)
             {
                 if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; AddPending(); }
             };
-            ActionButton add = new ActionButton(false) { Text = "添加", Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 5), AccessibleName = "添加预设标签" };
+            ActionButton add = new ActionButton(false) { Text = "添加", Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 8), AccessibleName = "添加预设标签" };
             add.Click += delegate { AddPending(); };
-            entry.Controls.Add(input, 0, 0);
+            Card inputFrame = new Card { Dock = DockStyle.Fill, Padding = new Padding(12, 9, 12, 7), Margin = new Padding(0, 0, 10, 8) };
+            inputFrame.Controls.Add(input);
+            entry.Controls.Add(inputFrame, 0, 0);
             entry.Controls.Add(add, 1, 0);
             root.Controls.Add(entry, 0, 2);
 
             list.Dock = DockStyle.Fill;
             list.Font = Theme.Font(10, false);
-            list.BackColor = Theme.Background;
+            list.BackColor = Theme.Surface;
             list.ForeColor = Theme.Ink;
-            list.BorderStyle = BorderStyle.FixedSingle;
+            list.BorderStyle = BorderStyle.None;
             list.IntegralHeight = false;
             list.SelectionMode = SelectionMode.MultiExtended;
+            list.DrawMode = DrawMode.OwnerDrawFixed;
+            list.ItemHeight = 34;
+            list.DrawItem += DrawTag;
             list.AccessibleName = "预设标签列表";
-            list.Margin = new Padding(0, 8, 0, 0);
+            list.Margin = Padding.Empty;
             list.KeyDown += delegate(object sender, KeyEventArgs e)
             {
                 if (e.KeyCode == Keys.Delete) { e.SuppressKeyPress = true; RemoveSelected(); }
             };
-            root.Controls.Add(list, 0, 3);
+            Card listFrame = new Card { Dock = DockStyle.Fill, Padding = new Padding(8), Margin = new Padding(0, 8, 0, 0) };
+            listFrame.Controls.Add(list);
+            root.Controls.Add(listFrame, 0, 3);
 
             TableLayoutPanel listActions = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = new Padding(0, 7, 0, 0) };
             listActions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             listActions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 108));
-            ActionButton remove = new ActionButton(false) { Text = "移除选中", Dock = DockStyle.Fill, Margin = Padding.Empty };
+            listActions.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            ActionButton remove = new ActionButton(false) { Text = "移除选中", Destructive = true, Ghost = true, Dock = DockStyle.Fill, Margin = Padding.Empty };
             remove.Click += delegate { RemoveSelected(); };
             listActions.Controls.Add(count, 0, 0);
             listActions.Controls.Add(remove, 1, 0);
             root.Controls.Add(listActions, 0, 4);
-            root.Controls.Add(Theme.Label("支持逗号分隔添加。移除预设不会改变历史记录。", 8, Theme.Muted, false), 0, 5);
+            root.Controls.Add(Theme.Label("支持逗号分隔添加，按住 Ctrl 可多选。\n移除预设不会改变历史记录。", 9, Theme.Muted, false), 0, 5);
 
             TableLayoutPanel footer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, Margin = Padding.Empty };
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 90));
+            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 96));
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120));
+            footer.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             ActionButton cancel = new ActionButton(false) { Text = "取消", Dock = DockStyle.Fill, Margin = new Padding(0, 0, 8, 0), DialogResult = DialogResult.Cancel };
             ActionButton save = new ActionButton(true) { Text = "保存标签", Dock = DockStyle.Fill, Margin = Padding.Empty };
             save.Click += Save;
@@ -101,8 +108,27 @@ namespace TimeTrace
             CancelButton = cancel;
             Controls.Add(root);
             RefreshList(null);
-            Shown += delegate { input.Focus(); };
+            Shown += delegate
+            {
+                float scale = CurrentAutoScaleDimensions.Width / 96F;
+                root.AutoScrollMinSize = new Size(0, (int)Math.Round(500 * scale));
+                list.ItemHeight = (int)Math.Round(34 * scale);
+                input.Focus();
+            };
             ResumeLayout(true);
+        }
+
+        private void DrawTag(object sender, DrawItemEventArgs args)
+        {
+            if (args.Index < 0 || args.Index >= list.Items.Count) return;
+            bool selected = (args.State & DrawItemState.Selected) != 0;
+            using (Brush background = new SolidBrush(selected ? Theme.Pale : Theme.Surface))
+                args.Graphics.FillRectangle(background, args.Bounds);
+            int inset = (int)Math.Round(10 * args.Graphics.DpiX / 96F);
+            Rectangle textBounds = new Rectangle(args.Bounds.Left + inset, args.Bounds.Top, Math.Max(1, args.Bounds.Width - 2 * inset), args.Bounds.Height);
+            TextRenderer.DrawText(args.Graphics, (string)list.Items[args.Index], list.Font, textBounds,
+                selected ? Theme.AccentHover : Theme.Ink, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            if ((args.State & DrawItemState.Focus) != 0) args.DrawFocusRectangle();
         }
 
         private bool AddPending()
@@ -180,10 +206,8 @@ namespace TimeTrace
             store = dataStore;
             record = timeRecord;
             Text = "编辑时间记录";
-            Font = Theme.Font(9, false);
-            BackColor = Theme.Background;
-            ForeColor = Theme.Ink;
-            ClientSize = new Size(470, 490);
+            Theme.StyleDialog(this);
+            ClientSize = new Size(560, 650);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
@@ -191,73 +215,90 @@ namespace TimeTrace
             AutoScaleMode = AutoScaleMode.Dpi;
             AutoScaleDimensions = new SizeF(96F, 96F);
 
-            TableLayoutPanel root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(24), ColumnCount = 1, RowCount = 10 };
-            foreach (int height in new[] { 24, 40, 24, 132, 24, 36, 24, 36, 48, 42 })
+            TableLayoutPanel root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(24), ColumnCount = 1, RowCount = 12, AutoScroll = true };
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            foreach (int height in new[] { 36, 32, 26, 46, 28 })
                 root.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
-            root.Controls.Add(Theme.Label("活动名称", 9, Theme.Muted, false), 0, 0);
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            foreach (int height in new[] { 26, 42, 26, 42, 42, 44 })
+                root.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+            root.Controls.Add(Theme.Label("编辑时间记录", 18, Theme.Ink, true), 0, 0);
+            root.Controls.Add(Theme.Label("调整活动、标签和这段记录的起止时间。", 9, Theme.Muted, false), 0, 1);
+            root.Controls.Add(Theme.Label("活动名称", 10, Theme.Ink, false), 0, 2);
+            Theme.StyleInput(activity);
             activity.Dock = DockStyle.Fill;
-            activity.Font = Theme.Font(10, false);
-            activity.BackColor = Theme.Background;
-            activity.ForeColor = Theme.Ink;
-            activity.BorderStyle = BorderStyle.FixedSingle;
+            activity.BorderStyle = BorderStyle.None;
             activity.AccessibleName = "修改活动名称";
             activity.MaxLength = 80;
             activity.Text = record.EventName;
-            activity.Margin = new Padding(0, 3, 0, 0);
-            root.Controls.Add(activity, 0, 1);
+            activity.Margin = Padding.Empty;
+            Card activityFrame = new Card { Dock = DockStyle.Fill, Padding = new Padding(12, 9, 12, 7), Margin = new Padding(0, 0, 0, 6) };
+            activityFrame.Controls.Add(activity);
+            root.Controls.Add(activityFrame, 0, 3);
 
-            root.Controls.Add(Theme.Label("标签 · 可多选", 9, Theme.Muted, false), 0, 2);
+            root.Controls.Add(Theme.Label("标签 · 可多选", 10, Theme.Ink, false), 0, 4);
             tags.Dock = DockStyle.Fill;
-            tags.BackColor = Theme.Background;
+            tags.BackColor = Theme.Surface;
             tags.ForeColor = Theme.Ink;
             tags.Font = Theme.Font(10, false);
-            tags.BorderStyle = BorderStyle.FixedSingle;
+            tags.BorderStyle = BorderStyle.None;
             tags.CheckOnClick = true;
             tags.IntegralHeight = false;
             tags.MultiColumn = true;
-            tags.ColumnWidth = 190;
+            tags.ColumnWidth = 226;
             tags.AccessibleName = "修改记录标签";
-            tags.Margin = new Padding(0, 3, 0, 10);
+            tags.Margin = Padding.Empty;
             foreach (string tag in store.Data.PresetTags.Concat(record.Tags).Distinct(StringComparer.OrdinalIgnoreCase))
                 tags.Items.Add(tag, record.Tags.Contains(tag, StringComparer.OrdinalIgnoreCase));
-            root.Controls.Add(tags, 0, 3);
+            Card tagsFrame = new Card { Dock = DockStyle.Fill, Padding = new Padding(10), Margin = new Padding(0, 0, 0, 12) };
+            tagsFrame.Controls.Add(tags);
+            root.Controls.Add(tagsFrame, 0, 5);
 
-            root.Controls.Add(Theme.Label("开始时间", 9, Theme.Muted, false), 0, 4);
+            root.Controls.Add(Theme.Label("开始时间", 10, Theme.Ink, false), 0, 6);
             SetupPicker(start, record.StartUtc);
             start.AccessibleName = "开始时间";
-            root.Controls.Add(start, 0, 5);
-            root.Controls.Add(Theme.Label("结束时间", 9, Theme.Muted, false), 0, 6);
+            root.Controls.Add(start, 0, 7);
+            root.Controls.Add(Theme.Label("结束时间", 10, Theme.Ink, false), 0, 8);
             SetupPicker(end, record.EndUtc);
             end.AccessibleName = "结束时间";
-            root.Controls.Add(end, 0, 7);
-            root.Controls.Add(Theme.Label("保留原记录的已有标签。修改时间时需避开其他记录。", 8, Theme.Muted, false), 0, 8);
+            root.Controls.Add(end, 0, 9);
+            root.Controls.Add(Theme.Label("已有标签会保留；修改起止时间时，请避开其他记录。", 9, Theme.Muted, false), 0, 10);
 
-            TableLayoutPanel actions = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, Margin = Padding.Empty };
+            TableLayoutPanel actions = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, Margin = Padding.Empty };
+            actions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 108));
             actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            actions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 90));
+            actions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 96));
             actions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120));
-            LinkLabel delete = new LinkLabel { Text = "删除记录", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, LinkColor = Color.FromArgb(174, 83, 70), LinkBehavior = LinkBehavior.HoverUnderline, Margin = Padding.Empty };
-            delete.LinkClicked += Delete;
+            actions.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            ActionButton delete = new ActionButton(false) { Text = "删除记录", Destructive = true, Ghost = true, Dock = DockStyle.Fill, Margin = new Padding(0, 0, 8, 0) };
+            delete.Click += Delete;
             ActionButton cancel = new ActionButton(false) { Text = "取消", Dock = DockStyle.Fill, Margin = new Padding(0, 0, 8, 0), DialogResult = DialogResult.Cancel };
             ActionButton save = new ActionButton(true) { Text = "保存修改", Dock = DockStyle.Fill, Margin = Padding.Empty };
             save.Click += Save;
             CancelButton = cancel;
             actions.Controls.Add(delete, 0, 0);
-            actions.Controls.Add(cancel, 1, 0);
-            actions.Controls.Add(save, 2, 0);
-            root.Controls.Add(actions, 0, 9);
+            actions.Controls.Add(cancel, 2, 0);
+            actions.Controls.Add(save, 3, 0);
+            root.Controls.Add(actions, 0, 11);
             Controls.Add(root);
-            Shown += delegate { activity.Focus(); activity.SelectAll(); };
+            Shown += delegate
+            {
+                float scale = CurrentAutoScaleDimensions.Width / 96F;
+                root.AutoScrollMinSize = new Size(0, (int)Math.Round(540 * scale));
+                tags.ColumnWidth = (int)Math.Round(226 * scale);
+                activity.Focus(); activity.SelectAll();
+            };
             ResumeLayout(true);
         }
 
         private static void SetupPicker(DateTimePicker picker, DateTime utc)
         {
+            Theme.StyleDatePicker(picker);
             picker.Format = DateTimePickerFormat.Custom;
             picker.CustomFormat = "yyyy-MM-dd   HH:mm:ss";
             picker.Dock = DockStyle.Fill;
             picker.Value = utc.ToLocalTime();
-            picker.Margin = new Padding(0, 3, 0, 0);
+            picker.Margin = new Padding(0, 3, 0, 8);
         }
 
         private void Save(object sender, EventArgs args)
@@ -306,7 +347,7 @@ namespace TimeTrace
             catch (Exception ex) { MessageBox.Show(this, ex.Message, "无法保存修改", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
         }
 
-        private void Delete(object sender, LinkLabelLinkClickedEventArgs args)
+        private void Delete(object sender, EventArgs args)
         {
             if (MessageBox.Show(this, "确定删除这条“" + record.EventName + "”记录？", "删除记录", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             int index = store.Data.Records.IndexOf(record);

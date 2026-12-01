@@ -37,6 +37,7 @@ namespace TimeTrace
             CloseToTray = closeToTray;
 
             trayMenu = new ContextMenuStrip();
+            Theme.StyleMenu(trayMenu);
             openItem = new ToolStripMenuItem("打开 TimeTrace");
             stopItem = new ToolStripMenuItem("结束当前记录");
             closeToTrayItem = new ToolStripMenuItem("关闭时收起到托盘") { CheckOnClick = true, Checked = closeToTray };

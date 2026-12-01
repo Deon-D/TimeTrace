@@ -11,7 +11,7 @@ namespace TimeTrace
     {
         private readonly NumericUpDown percentage = new NumericUpDown();
         private readonly TextBox note = new TextBox();
-        private readonly Label error = Theme.Label("", 9, Color.Firebrick, false);
+        private readonly Label error = Theme.Label("", 9, Theme.Danger, false);
         private readonly ActionButton save = new ActionButton(true);
         private readonly ToolTip hints = new ToolTip();
         private readonly Action<int, string> saveValue;
@@ -28,12 +28,11 @@ namespace TimeTrace
 
             SuspendLayout();
             Text = "子任务进展 · " + project.Number + "." + task.Number;
-            Font = Theme.Font(9, false);
+            Theme.StyleDialog(this);
             AutoScaleDimensions = new SizeF(96, 96);
             AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(580, 660);
-            MinimumSize = new Size(560, 580);
-            BackColor = Theme.Background;
+            ClientSize = new Size(640, 700);
+            MinimumSize = new Size(580, 620);
             StartPosition = FormStartPosition.CenterParent;
             ShowInTaskbar = false;
             MinimizeBox = false;
@@ -42,20 +41,20 @@ namespace TimeTrace
             TableLayoutPanel root = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 10,
-                Padding = new Padding(20), Margin = Padding.Empty
+                Padding = new Padding(24), Margin = Padding.Empty, AutoScroll = true
             };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            foreach (int height in new[] { 22, 44, 40, 24, 90, 22, 38, 28 })
+            foreach (int height in new[] { 22, 44, 48, 28, 104, 24, 32, 30 })
                 root.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
 
             Label projectName = Theme.Label("项目 " + project.Number + " · " + project.Name, 9, Theme.Muted, false);
             projectName.AutoEllipsis = true;
             projectName.UseMnemonic = false;
             hints.SetToolTip(projectName, projectName.Text);
             root.Controls.Add(projectName, 0, 0);
-            Label taskName = Theme.Label(project.Number + "." + task.Number + "  " + task.Title, 12, Theme.Ink, true);
+            Label taskName = Theme.Label(project.Number + "." + task.Number + "  " + task.Title, 16, Theme.Ink, true);
             taskName.AutoEllipsis = true;
             taskName.UseMnemonic = false;
             taskName.AccessibleName = "当前子任务 " + taskName.Text;
@@ -66,8 +65,8 @@ namespace TimeTrace
             {
                 Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, Margin = Padding.Empty
             };
-            progressRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 100));
-            progressRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
+            progressRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 112));
+            progressRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 116));
             progressRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 28));
             progressRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             progressRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -78,32 +77,35 @@ namespace TimeTrace
             percentage.Increment = 1;
             percentage.Value = initialPercentage;
             percentage.Font = Theme.Font(11, false);
+            percentage.BackColor = Theme.Surface;
+            percentage.ForeColor = Theme.Ink;
+            percentage.BorderStyle = BorderStyle.FixedSingle;
             percentage.TextAlign = HorizontalAlignment.Right;
             percentage.Dock = DockStyle.Fill;
-            percentage.Margin = new Padding(0, 6, 6, 0);
+            percentage.Margin = new Padding(0, 8, 8, 8);
             percentage.AccessibleName = "完成进度百分比";
             percentage.ValueChanged += delegate { ClearError(); };
             progressRow.Controls.Add(percentage, 1, 0);
             progressRow.Controls.Add(Theme.Label("%", 10, Theme.Muted, false), 2, 0);
             root.Controls.Add(progressRow, 0, 2);
 
-            root.Controls.Add(Theme.Label("本次进展说明", 10, Theme.Ink, false), 0, 3);
+            root.Controls.Add(Theme.Label("本次进展说明", 10, Theme.Ink, true), 0, 3);
             note.Multiline = true;
             note.AcceptsReturn = true;
             note.AcceptsTab = false;
             note.ScrollBars = ScrollBars.Vertical;
             note.WordWrap = true;
             note.MaxLength = 2000;
-            note.Font = Theme.Font(10, false);
-            note.ForeColor = Theme.Ink;
-            note.BackColor = Color.White;
-            note.BorderStyle = BorderStyle.FixedSingle;
+            Theme.StyleInput(note);
+            note.BorderStyle = BorderStyle.None;
             note.Dock = DockStyle.Fill;
             note.Margin = Padding.Empty;
             note.AccessibleName = "本次进展说明";
             note.TextChanged += delegate { ClearError(); };
-            root.Controls.Add(note, 0, 4);
-            root.Controls.Add(Theme.Label("说明可留空；可只改进度，也可补充说明。最多 2000 字。", 8, Theme.Muted, false), 0, 5);
+            Card noteFrame = new Card { Dock = DockStyle.Fill, Padding = new Padding(12, 10, 12, 10), Margin = Padding.Empty };
+            noteFrame.Controls.Add(note);
+            root.Controls.Add(noteFrame, 0, 4);
+            root.Controls.Add(Theme.Label("进度有变化时可不写说明；说明最多 2000 字。", 9, Theme.Muted, false), 0, 5);
             error.AutoEllipsis = true;
             error.AccessibleName = "进展保存提示";
             root.Controls.Add(error, 0, 6);
@@ -113,10 +115,10 @@ namespace TimeTrace
             TextBox history = new TextBox
             {
                 Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical,
-                WordWrap = true, Font = Theme.Font(9, false), BackColor = Color.White,
+                WordWrap = true, Font = Theme.Font(10, false), BackColor = Theme.Surface,
                 ForeColor = updates.Count == 0 ? Theme.Muted : Theme.Ink,
-                BorderStyle = BorderStyle.FixedSingle, Dock = DockStyle.Fill,
-                Margin = new Padding(0, 0, 0, 12), MaxLength = Int32.MaxValue,
+                BorderStyle = BorderStyle.None, Dock = DockStyle.Fill,
+                Margin = Padding.Empty, MaxLength = Int32.MaxValue,
                 AccessibleName = "只读进展历史"
             };
             if (updates.Count == 0)
@@ -140,17 +142,19 @@ namespace TimeTrace
             }
             history.SelectionStart = 0;
             history.SelectionLength = 0;
-            root.Controls.Add(history, 0, 8);
+            Card historyFrame = new Card { Dock = DockStyle.Fill, Padding = new Padding(12), Margin = new Padding(0, 0, 0, 16) };
+            historyFrame.Controls.Add(history);
+            root.Controls.Add(historyFrame, 0, 8);
 
             TableLayoutPanel buttons = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = Padding.Empty
             };
             buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 88));
+            buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 96));
             buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120));
             buttons.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            buttons.Controls.Add(Theme.Label("Ctrl + Enter 保存", 8, Theme.Muted, false), 0, 0);
+            buttons.Controls.Add(Theme.Label("Ctrl + Enter 保存", 9, Theme.Muted, false), 0, 0);
             ActionButton cancel = new ActionButton(false)
             {
                 Text = "取消", Dock = DockStyle.Fill, Margin = new Padding(0, 0, 8, 0),
@@ -167,7 +171,11 @@ namespace TimeTrace
             Controls.Add(root);
             // Deliberately omit AcceptButton: Enter in the note must insert a line.
             CancelButton = cancel;
-            Shown += delegate { note.Focus(); };
+            Shown += delegate
+            {
+                root.AutoScrollMinSize = new Size(0, (int)Math.Round(600 * CurrentAutoScaleDimensions.Width / 96F));
+                note.Focus();
+            };
             ResumeLayout(true);
         }
 

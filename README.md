@@ -1,16 +1,18 @@
-# TimeTrace 时间记录与任务管理 · v1.6
+# TimeTrace 时间记录与任务管理 · v1.7
 
 一个轻量的 Windows 桌面时间记录与任务管理应用。在 TimeTrace 页面自由记录活动时间，在 TaskTrace 页面管理项目和子任务。单个 EXE 即可运行，数据保存在本机。
 
 ## 启动
 
-解压项目根目录的 `TimeTrace-Windows-v1.6.zip`，双击解压后的 `TimeTrace.exe`。本次本机新版位于 `dist\v1.6\TimeTrace.exe`。
+解压项目根目录的 `TimeTrace-Windows-v1.7.zip`，双击解压后的 `TimeTrace.exe`。本次本机新版位于 `dist\v1.7\TimeTrace.exe`。
 
 沿用已有数据时，请从菜单退出旧版并备份 `Data`，再用新版 EXE 替换原程序，保留原有 `Data` 文件夹。直接在新目录启动会使用该目录自己的 `Data`。
 
 目标环境为 Windows 10 / 11，使用系统 .NET Framework 4.x。无需安装器、Python、Node.js 或 .NET SDK，无需联网或登录账号。
 
 窗口顶部可切换 **TimeTrace** 和 **TaskTrace** 两个主页面；切换到 TaskTrace 时，TimeTrace 中已经开始的计时继续运行。本版没有新增运行依赖。
+
+v1.7 采用选定的 B「暖灰纸感」界面：米白底色、鼠尾草绿按钮和暖灰边框。项目以分组卡片显示，子任务缩进排列；两个页面、编辑弹窗、进展历史和菜单统一了字号、间距与控件样式。窗口支持调整大小和最大化。
 
 ## 日常使用
 
@@ -60,8 +62,8 @@
 ## 数据、升级与备份
 
 - 数据保存在 `TimeTrace.exe` 旁的 `Data\timetrace.json` 中，不依赖云端服务。`Projects` 字段保存项目及子任务、稳定编号、优先级和计划完成日期；v1.5 增加子任务进度百分比及进展历史，窗口置顶设置也保存在同一文件中。
-- v1.6 保留原有 `DueUtc` 存储格式，旧截止时间按其本地日期显示和判断超期，其中的时分不再影响超期判断；不会批量改写旧时间戳。进展历史的更新时间保持不变。
-- v1.6 可读取旧版数据：缺少进度字段的旧子任务已完成则进度设为 `100%`，否则设为 `0%`，进展历史初始为空。旧数据缺少计划完成日期或置顶设置时，分别默认为无计划完成日期、不置顶；读取 v1.2 数据时仍会补充分配编号，将缺少的优先级设为“中”。升级前从菜单明确退出旧版、备份完整的 `Data` 文件夹，再替换程序；只需保留原有 `Data` 文件夹即可继续使用已有记录。
+- v1.7 保留原有 `DueUtc` 存储格式，旧截止时间按其本地日期显示和判断超期，其中的时分不再影响超期判断；不会批量改写旧时间戳。进展历史的更新时间保持不变。
+- v1.7 可读取旧版数据：缺少进度字段的旧子任务已完成则进度设为 `100%`，否则设为 `0%`，进展历史初始为空。旧数据缺少计划完成日期或置顶设置时，分别默认为无计划完成日期、不置顶；读取 v1.2 数据时仍会补充分配编号，将缺少的优先级设为“中”。升级前从菜单明确退出旧版、备份完整的 `Data` 文件夹，再替换程序；只需保留原有 `Data` 文件夹即可继续使用已有记录。
 - 升级后不要再用 v1.4 或更早版本写入这份数据：旧版保存时可能丢失进度百分比、进展历史或其他新增字段。需要回退时，请使用升级前的备份。
 - 搬迁应用时，将 `TimeTrace.exe` 和 `Data` 文件夹一起复制。
 - 备份前从菜单选择退出，不要仅点击 X。随后复制完整的 `Data` 文件夹；覆盖恢复前保留当前文件夹的副本。
@@ -81,7 +83,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 旧版仍在运行时，可以输出到独立目录：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Test -OutputDirectory 'dist\v1.6'
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Test -OutputDirectory 'dist\v1.7'
 ```
 
 也可以在资源管理器中右键 `build.ps1`，选择“使用 PowerShell 运行”。Windows 默认不会通过双击执行 `.ps1` 脚本。
@@ -96,19 +98,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Test
 
 ## 本次验证
 
-v1.6 主程序及存储测试均编译成功。新增日期边界检查覆盖截止当天、次日零点、跨月跨年、闰日及旧时间戳兼容；测试程序执行仍被本机 Windows 应用控制策略拦截，尚未完成本版自动测试。
+v1.7 主程序编译成功，已使用独立样例数据启动。首轮实际查看了任务分组、进展弹窗、多行历史和菜单；发现并修正了时间记录页卡片过高的问题，修正后的主窗口辅助功能树已包含两条历史记录。
 
-主程序已能加载独立测试数据进入主窗口。当前桌面处于锁屏状态，未完成日期编辑和超期标红的实际界面操作验证。测试未修改实际使用的数据。发布包未添加代码签名，未修改系统安全设置。
+后续桌面锁屏，未完成修正后的时间页截图、窄窗口及其余编辑弹窗的实际点击复核。本次未改变存储逻辑，未重复执行此前被 Windows 应用控制策略拦截的完整存储测试。测试未修改实际使用的数据，未修改系统安全设置。
 
 ## 设计与项目文件
 
-界面采用浅色、简洁的桌面布局，设计参考：[Linear — Behind the latest design refresh](https://linear.app/now/behind-the-latest-design-refresh)。
+界面采用用户选定的 B「暖灰纸感」方案。共用颜色和控件绘制集中在 `src\Theme.cs`；图标的可编辑矢量源位于 `assets\TimeTrace.svg`，可通过系统 PowerShell 运行 `build-icon.ps1` 重建 ICO，普通应用构建无需重建图标。
 
 - `src`：C# 桌面应用源码与 Windows manifest。
 - `tests\StorageTests.cs`：存储、计时状态、标签、任务及时间计算等检查。
 - `build.ps1`：构建与测试入口。
-- `dist\TimeTrace.exe`：默认开发构建产物；本次新版位于 `dist\v1.6\TimeTrace.exe`。
+- `dist\TimeTrace.exe`：默认开发构建产物；本次新版位于 `dist\v1.7\TimeTrace.exe`。
 - `dist\使用说明.txt`：随便携版交付的使用说明。
-- `TimeTrace-Windows-v1.6.zip`：便携版发布包。
+- `TimeTrace-Windows-v1.7.zip`：便携版发布包。
 
 本版聚焦本地个人记录，尚未提供跨设备同步。
