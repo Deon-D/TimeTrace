@@ -80,8 +80,8 @@ namespace TimeTrace
             toolbar.Controls.Add(filterBar, 0, 0);
             ActionButton expand = new ActionButton(false) { Text = "展开全部", Ghost = true, Font = Theme.Font(9, false), Dock = DockStyle.Fill, Margin = new Padding(0, 2, 4, 10) };
             ActionButton collapse = new ActionButton(false) { Text = "折叠全部", Ghost = true, Font = Theme.Font(9, false), Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 10) };
-            expand.Click += delegate { collapsed.Clear(); RefreshView(); };
-            collapse.Click += delegate { foreach (TaskProject project in store.Data.Projects) collapsed.Add(project.Id); RefreshView(); };
+            expand.Click += delegate { collapsed.Clear(); RefreshProjectRows(null); };
+            collapse.Click += delegate { foreach (TaskProject project in store.Data.Projects) collapsed.Add(project.Id); RefreshProjectRows(null); };
             toolbar.Controls.Add(expand, 1, 0); toolbar.Controls.Add(collapse, 2, 0);
             root.Controls.Add(toolbar, 0, 1);
 
@@ -113,33 +113,18 @@ namespace TimeTrace
             {
                 while (rows.Controls.Count > 0) rows.Controls[0].Dispose();
                 float scale = DpiScale;
-                int total = store.Data.Projects.Sum(p => p.Tasks.Count);
-                int done = store.Data.Projects.Sum(p => p.Tasks.Count(t => t.IsCompleted));
-                summary.Text = store.Data.Projects.Count + " 个项目 · " + done + " / " + total + " 个子任务已完成";
-                summary.AccessibleName = summary.Text;
-                string[] texts = { "全部 " + total, "未完成 " + (total - done), "已完成 " + done };
-                for (int i = 0; i < filters.Length; i++)
-                {
-                    filters[i].Text = texts[i];
-                    filters[i].Selected = filter == i;
-                    filters[i].AccessibleDescription = filter == i ? "已选择" : "未选择";
-                    filters[i].Invalidate();
-                }
+                RefreshSummary();
                 foreach (TaskProject project in store.GetProjectsByPriority())
                 {
                     string projectId = project.Id;
                     bool expanded = !collapsed.Contains(projectId);
-                    ProjectGroup group = new ProjectGroup(scale);
+                    ProjectGroup group = new ProjectGroup(scale) { Tag = projectId };
                     group.AccessibleName = "项目 " + project.Number + " " + project.Name;
                     HierarchyRow projectRow = new HierarchyRow(project, null, expanded, scale);
                     projectRow.EditRequested += delegate { EditProject(projectId); };
                     projectRow.AddRequested += delegate { AddTask(projectId); };
                     projectRow.DeleteRequested += delegate { DeleteProject(projectId); };
-                    projectRow.ToggleRequested += delegate
-                    {
-                        if (!collapsed.Add(projectId)) collapsed.Remove(projectId);
-                        RefreshView();
-                    };
+                    projectRow.ToggleRequested += delegate { ToggleProject(projectId); };
                     group.AddRow(projectRow);
                     rows.Controls.Add(group);
                     if (!expanded) continue;
@@ -147,19 +132,7 @@ namespace TimeTrace
                     foreach (ProjectTask task in store.GetTasksByPriority(projectId))
                     {
                         if (filter == 1 && task.IsCompleted || filter == 2 && !task.IsCompleted) continue;
-                        string taskId = task.Id;
-                        HierarchyRow taskRow = new HierarchyRow(project, task, true, scale);
-                        taskRow.EditRequested += delegate { EditTask(projectId, taskId); };
-                        taskRow.DetailsRequested += delegate { ShowTaskDetails(projectId, taskId); };
-                        taskRow.ProgressRequested += delegate { UpdateProgress(projectId, taskId); };
-                        taskRow.DeleteRequested += delegate { DeleteTask(projectId, taskId); };
-                        taskRow.CompletionChanged += delegate
-                        {
-                            try { store.SetTaskCompleted(projectId, taskId, taskRow.Completed, DateTime.UtcNow); }
-                            catch (Exception ex) { ShowError(ex); }
-                            RefreshView();
-                        };
-                        group.AddRow(taskRow);
+                        group.AddRow(CreateTaskRow(project, task, scale));
                         shown++;
                     }
                     if (shown == 0)
@@ -178,6 +151,123 @@ namespace TimeTrace
                 rows.AutoScrollPosition = new Point(-scroll.X, -scroll.Y);
                 refreshing = false;
             }
+        }
+
+        private void RefreshSummary()
+        {
+            int total = store.Data.Projects.Sum(p => p.Tasks.Count);
+            int done = store.Data.Projects.Sum(p => p.Tasks.Count(t => t.IsCompleted));
+            summary.Text = store.Data.Projects.Count + " 个项目 · " + done + " / " + total + " 个子任务已完成";
+            summary.AccessibleName = summary.Text;
+            string[] texts = { "全部 " + total, "未完成 " + (total - done), "已完成 " + done };
+            for (int i = 0; i < filters.Length; i++)
+            {
+                filters[i].Text = texts[i];
+                bool selectionChanged = filters[i].Selected != (filter == i);
+                filters[i].Selected = filter == i;
+                filters[i].AccessibleDescription = filter == i ? "已选择" : "未选择";
+                if (selectionChanged) filters[i].Invalidate();
+            }
+        }
+
+        private HierarchyRow CreateTaskRow(TaskProject project, ProjectTask task, float scale)
+        {
+            string projectId = project.Id;
+            string taskId = task.Id;
+            HierarchyRow taskRow = new HierarchyRow(project, task, true, scale);
+            taskRow.EditRequested += delegate { EditTask(projectId, taskId); };
+            taskRow.DetailsRequested += delegate { ShowTaskDetails(projectId, taskId); };
+            taskRow.ProgressRequested += delegate { UpdateProgress(projectId, taskId); };
+            taskRow.DeleteRequested += delegate { DeleteTask(projectId, taskId); };
+            taskRow.CompletionChanged += delegate
+            {
+                try { store.SetTaskCompleted(projectId, taskId, taskRow.Completed, DateTime.UtcNow); }
+                catch (Exception ex) { ShowError(ex); }
+                RefreshView();
+            };
+            return taskRow;
+        }
+
+        internal void RefreshAfterTaskAdded(string projectId)
+        {
+            if (IsDisposed || refreshing) return;
+            collapsed.Remove(projectId);
+            // A newly added task is incomplete, so leave the completed-only view.
+            if (filter == 2) { filter = 0; RefreshProjectRows(null); }
+            else RefreshProjectRows(projectId);
+        }
+
+        internal void ToggleProject(string projectId)
+        {
+            if (IsDisposed || refreshing) return;
+            if (!collapsed.Add(projectId)) collapsed.Remove(projectId);
+            RefreshProjectRows(projectId);
+        }
+
+        private void RefreshProjectRows(string projectId)
+        {
+            if (IsDisposed || refreshing) return;
+            ProjectGroup[] groups = rows.Controls.OfType<ProjectGroup>()
+                .Where(p => projectId == null || (string)p.Tag == projectId).ToArray();
+            if (groups.Length == 0) { RefreshView(); return; }
+
+            Point scroll = rows.AutoScrollPosition;
+            refreshing = true;
+            rows.SuspendLayout();
+            try
+            {
+                foreach (ProjectGroup group in groups)
+                {
+                    TaskProject project = store.Data.Projects.First(p => p.Id == (string)group.Tag);
+                    SynchronizeProjectRows(project, group);
+                }
+                RefreshSummary();
+            }
+            finally
+            {
+                rows.ResumeLayout(true);
+                rows.AutoScrollPosition = new Point(-scroll.X, -scroll.Y);
+                refreshing = false;
+            }
+        }
+
+        private void SynchronizeProjectRows(TaskProject project, ProjectGroup group)
+        {
+            bool expanded = !collapsed.Contains(project.Id);
+            ProjectTask[] visible = expanded ? store.GetTasksByPriority(project.Id)
+                .Where(t => !(filter == 1 && t.IsCompleted || filter == 2 && !t.IsCompleted)).ToArray() : new ProjectTask[0];
+            HashSet<string> visibleIds = new HashSet<string>(visible.Select(t => t.Id));
+            group.BeginRowUpdate();
+            try
+            {
+                HierarchyRow header = group.Controls.OfType<HierarchyRow>().First(r => r.TaskId == null);
+                Dictionary<string, HierarchyRow> existing = group.Controls.OfType<HierarchyRow>()
+                    .Where(r => r.TaskId != null).ToDictionary(r => r.TaskId);
+                // Preserve the project header and every task that remains visible.
+                foreach (HierarchyRow row in existing.Values)
+                    if (!visibleIds.Contains(row.TaskId)) row.Dispose();
+                foreach (Control hint in group.Controls.Cast<Control>().Where(c => !(c is HierarchyRow)).ToArray()) hint.Dispose();
+                header.RefreshProjectSummary(expanded);
+                int index = 1;
+                float scale = DpiScale;
+                foreach (ProjectTask task in visible)
+                {
+                    HierarchyRow taskRow;
+                    if (!existing.TryGetValue(task.Id, out taskRow))
+                    {
+                        taskRow = CreateTaskRow(project, task, scale);
+                        group.AddRow(taskRow);
+                    }
+                    if (group.Controls.GetChildIndex(taskRow) != index) group.Controls.SetChildIndex(taskRow, index);
+                    index++;
+                }
+                if (expanded && visible.Length == 0)
+                {
+                    string message = project.Tasks.Count == 0 ? "还没有子任务" : (filter == 1 ? "没有未完成的子任务" : "没有已完成的子任务");
+                    group.AddRow(new Label { Text = message, Height = (int)(32 * scale), Margin = Padding.Empty, Padding = new Padding((int)(64 * scale), 0, 0, 0), Font = Theme.Font(9, false), ForeColor = Theme.Muted, BackColor = Theme.Surface, TextAlign = ContentAlignment.MiddleLeft });
+                }
+            }
+            finally { group.EndRowUpdate(); }
         }
 
         private void SizeRows()
@@ -220,9 +310,7 @@ namespace TimeTrace
                 delegate(string title, TaskPriority priority, DateTime? dueUtc) { store.AddTask(projectId, title, priority, dueUtc, DateTime.UtcNow); }))
                 if (dialog.ShowDialog(FindForm()) == DialogResult.OK)
                 {
-                    collapsed.Remove(projectId);
-                    if (filter == 2) filter = 0;
-                    RefreshView();
+                    RefreshAfterTaskAdded(projectId);
                 }
         }
 
@@ -296,6 +384,7 @@ namespace TimeTrace
         private readonly int inset;
         private readonly float scale;
         private bool arranging;
+        private bool updatingRows;
 
         public ProjectGroup(float dpiScale)
         {
@@ -312,9 +401,12 @@ namespace TimeTrace
             ArrangeRows();
         }
 
+        public void BeginRowUpdate() { updatingRows = true; SuspendLayout(); }
+        public void EndRowUpdate() { updatingRows = false; ArrangeRows(); ResumeLayout(true); }
+
         private void ArrangeRows()
         {
-            if (arranging) return;
+            if (arranging || updatingRows) return;
             arranging = true;
             try
             {
@@ -361,7 +453,7 @@ namespace TimeTrace
         private readonly ToolTip hints = new ToolTip();
         private readonly float scale;
         private readonly bool isProject;
-        private readonly double progress;
+        private double progress;
         private readonly TaskProject project;
         private readonly ProjectTask task;
         public event EventHandler EditRequested;
@@ -372,6 +464,7 @@ namespace TimeTrace
         public event EventHandler CompletionChanged;
         public event EventHandler ProgressRequested;
         public bool Completed { get { return check.Checked; } }
+        internal string TaskId { get { return task == null ? null : task.Id; } }
 
         public HierarchyRow(TaskProject project, ProjectTask task, bool expanded, float dpiScale)
         {
@@ -484,6 +577,20 @@ namespace TimeTrace
             delete.ForeColor = Theme.Danger;
             RefreshDeadline(DateTime.UtcNow);
             LayoutChildren();
+        }
+
+        public void RefreshProjectSummary(bool expanded)
+        {
+            if (!isProject) return;
+            progress = DataStore.GetProjectProgress(project) / 100.0;
+            state.Text = (Math.Floor(progress * 1000) / 10.0).ToString("0.#") + "%";
+            state.AccessibleName = "项目进度 " + state.Text;
+            subtitle.Text = project.Tasks.Count == 0 ? "暂无子任务" : project.Tasks.Count(t => t.IsCompleted) + " / " + project.Tasks.Count + " 项已完成";
+            subtitle.AccessibleName = "项目完成情况：" + subtitle.Text;
+            hints.SetToolTip(subtitle, subtitle.Text);
+            expand.Text = expanded ? "▾" : "▸";
+            expand.AccessibleName = (expanded ? "折叠项目 " : "展开项目 ") + project.Number;
+            RefreshDeadline(DateTime.UtcNow);
         }
 
         public void RefreshDeadline(DateTime nowUtc)
