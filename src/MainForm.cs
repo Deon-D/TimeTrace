@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
@@ -243,13 +242,24 @@ namespace TimeTrace
         }
         private void BuildMenu()
         {
-            Theme.StyleMenu(menu); menu.Items.Add("管理预设标签", null, ManageTags); menu.Items.Add("导出全部记录…", null, Export);
-            menu.Items.Add("打开数据文件夹", null, delegate
+            Theme.StyleMenu(menu); menu.Items.Add("管理预设标签", null, ManageTags); menu.Items.Add("导出记录到本机", null, Export);
+            menu.Items.Add("数据存储位置", null, delegate
             {
-                try { Process.Start("explorer.exe", "\"" + Path.GetDirectoryName(store.FilePath) + "\""); } catch (Exception ex) { ShowError(ex); }
+                MessageBox.Show(this, "数据仅保存在程序目录下：\n" + Path.GetDirectoryName(store.FilePath) +
+                    "\n\n导出的 CSV 位于该目录的 Exports 文件夹。", "数据存储位置", MessageBoxButtons.OK, MessageBoxIcon.Information);
             });
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("检查更新…", null, CheckForUpdates);
+            menu.Items.Add("关于与隐私", null, delegate
+            {
+                MessageBox.Show(this, "TimeTrace v" + Application.ProductVersion + " · 离线版\n\n" +
+                    "仅在你点击“检查更新”时连接 GitHub 获取软件更新。\n" +
+                    "其他操作不联网，不上传记录、任务或进展。\n" +
+                    "仅使用程序自身目录中的数据，不扫描其他目录。\n" +
+                    "CSV 仅导出到 Data\\Exports。\n\n" +
+                    "更新文件仅暂存于程序目录的 .updates 文件夹。\n" +
+                    "也可退出后手动替换 EXE 升级，并保留 Data 文件夹。", "关于与隐私", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            });
             menu.Items.Add(new ToolStripSeparator());
             ToolStripMenuItem alwaysOnTop = new ToolStripMenuItem("窗口置顶") { Checked = store.Data.AlwaysOnTop, AccessibleName = "窗口置顶" };
             alwaysOnTop.Click += delegate
@@ -419,11 +429,13 @@ namespace TimeTrace
         }
         private void Export(object sender, EventArgs args)
         {
-            using (SaveFileDialog dialog = new SaveFileDialog { Title = "导出全部已完成的记录", Filter = "CSV 文件 (*.csv)|*.csv", FileName = "TimeTrace-" + DateTime.Today.ToString("yyyyMMdd") + ".csv", AddExtension = true, DefaultExt = "csv" })
+            try
             {
-                if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                try { store.ExportCsv(dialog.FileName); footer.Text = "已导出 " + store.Data.Records.Count + " 条记录"; } catch (Exception ex) { ShowError(ex); }
+                string path = store.ExportCsv();
+                footer.Text = "已导出 " + store.Data.Records.Count + " 条记录到 Data\\Exports";
+                MessageBox.Show(this, "已导出到本机：\n" + path, "导出完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
+            catch (Exception ex) { ShowError(ex); }
         }
         private void ShowError(Exception ex) { MessageBox.Show(this, ex.Message, "操作未完成", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
     }

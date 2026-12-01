@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 using System.Drawing;
 using System.Net;
 using System.Threading;
@@ -62,16 +61,6 @@ namespace TimeTrace
             notesHeading.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 128));
             notesHeading.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             notesHeading.Controls.Add(Theme.Label("版本说明", 10, Theme.Ink, true), 0, 0);
-            LinkLabel page = new LinkLabel
-            {
-                Text = "查看发布页面", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleRight,
-                Font = Theme.Font(9, false), LinkColor = Theme.AccentHover,
-                ActiveLinkColor = Theme.Accent, VisitedLinkColor = Theme.AccentHover,
-                LinkBehavior = LinkBehavior.HoverUnderline, Margin = Padding.Empty,
-                AccessibleName = "打开 TimeTrace 官方发布页面"
-            };
-            page.LinkClicked += delegate { OpenReleasePage(); };
-            notesHeading.Controls.Add(page, 1, 0);
             root.Controls.Add(notesHeading, 0, 3);
 
             notes.Multiline = true;
@@ -97,7 +86,7 @@ namespace TimeTrace
             progress.BackColor = Theme.SurfaceAlt;
             progress.AccessibleName = "更新下载进度";
             root.Controls.Add(progress, 0, 5);
-            root.Controls.Add(Theme.Label("更新会保留 Data。\r\n正在计时的活动将结束并保存。", 9, Theme.Muted, false), 0, 6);
+            root.Controls.Add(Theme.Label("仅下载官方更新，不上传数据；临时文件位于本目录 .updates。\r\n正在计时的活动将结束并保存，Data 保留。", 9, Theme.Muted, false), 0, 6);
 
             TableLayoutPanel buttons = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, Margin = Padding.Empty };
             buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 112));
@@ -179,7 +168,7 @@ namespace TimeTrace
                 if (result == null)
                 {
                     SetStatus("当前没有可用的新版本", false);
-                    notes.Text = "当前版本：v" + UpdateService.CurrentVersion.ToString(3) + "。\r\n\r\n可在发布页面查看已发布的版本。";
+                    notes.Text = "当前版本：v" + UpdateService.CurrentVersion.ToString(3) + "。\r\n\r\n仅在手动检查和下载时连接 GitHub，不上传记录或任务。";
                 }
                 else
                 {
@@ -196,7 +185,7 @@ namespace TimeTrace
                 if (!Unavailable)
                 {
                     SetStatus(FailureMessage("检查更新", ex), true);
-                    notes.Text = "暂时无法获取更新信息。请稍后重试，或打开发布页面查看版本。";
+                    notes.Text = "暂时无法获取更新信息，请稍后重试。记录与任务仍可离线使用。";
                 }
             }
             finally
@@ -287,24 +276,9 @@ namespace TimeTrace
         private static string FailureMessage(string activity, Exception error)
         {
             WebException network = error as WebException;
-            if (network != null) return activity + "失败，请检查网络后重试，或查看发布页面。";
+            if (network != null) return activity + "失败，请检查网络后重试。";
             if (error is UnauthorizedAccessException) return "无法保存更新文件，请检查文件夹写入权限。";
             return activity + "失败：" + error.Message;
-        }
-
-        private void OpenReleasePage()
-        {
-            try
-            {
-                string value = release == null ? UpdateService.RepositoryUrl + "/releases" : release.PageUrl;
-                Uri address;
-                if (!Uri.TryCreate(value, UriKind.Absolute, out address) || address.Scheme != Uri.UriSchemeHttps ||
-                    !address.IsDefaultPort || address.UserInfo.Length != 0 || address.Host != "github.com" ||
-                    !(address.AbsolutePath == "/Deon-D/TimeTrace/releases" || address.AbsolutePath.StartsWith("/Deon-D/TimeTrace/releases/tag/", StringComparison.Ordinal)))
-                    throw new InvalidOperationException("发布页面地址无效。");
-                Process.Start(new ProcessStartInfo(address.AbsoluteUri) { UseShellExecute = true });
-            }
-            catch (Exception ex) { if (!Unavailable) SetStatus("无法打开发布页面：" + ex.Message, true); }
         }
 
         private void CancelPrepared()

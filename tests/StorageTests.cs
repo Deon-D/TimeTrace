@@ -595,8 +595,7 @@ internal static class StorageTests
         store.Stop(now.AddMinutes(3));
         store.StartActivity("自由活动", null, now.AddMinutes(4));
         store.Stop(now.AddMinutes(5));
-        string csvPath = Path.Combine(root, "task-activity-export.csv");
-        store.ExportCsv(csvPath);
+        string csvPath = store.ExportCsv();
         string[] lines = File.ReadAllLines(csvPath, Encoding.UTF8);
         Check(lines[0] == "事件,标签,开始时间（本地）,结束时间（本地）,时长（秒）,时长（时:分:秒）,项目ID,项目编号,项目,子任务ID,子任务编号,子任务", "CSV retains original columns and appends linkage columns");
         Check(lines[1].Contains("\"'" + project.Name + "\"") && lines[1].Contains("\"'@任务\"\"引用\""), "CSV linkage names escape formulas and quotes");
@@ -690,8 +689,7 @@ internal static class StorageTests
             Check(store.Data.Records[0].Tags.SequenceEqual(new[] { "专注", "Work" }), "record tags round trip");
 
             store.Data.Records[0].EventName = "=HYPERLINK(\"bad\")";
-            string csvPath = Path.Combine(root, "export.csv");
-            store.ExportCsv(csvPath);
+            string csvPath = store.ExportCsv();
             byte[] csv = File.ReadAllBytes(csvPath);
             Check(csv[0] == 0xEF && csv[1] == 0xBB && csv[2] == 0xBF, "CSV BOM");
             string csvText = File.ReadAllText(csvPath, Encoding.UTF8);

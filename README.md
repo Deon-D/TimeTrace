@@ -1,24 +1,35 @@
-# TimeTrace 时间记录与任务管理 · v1.10
+# TimeTrace 时间记录与任务管理 · v1.11
 
-一个轻量的 Windows 桌面时间记录与任务管理应用。在 TimeTrace 页面自由记录活动时间，在 TaskTrace 页面管理项目和子任务。单个 EXE 即可运行，数据保存在本机。
+一个轻量的 Windows 桌面应用，记录与任务管理均在本地离线完成。在 TimeTrace 页面记录活动时间，在 TaskTrace 页面管理项目和子任务。单个 EXE 即可运行，业务数据仅在程序旁的 `Data` 文件夹内读写。
 
 ## 启动
 
-从公开仓库的 [Releases 页面](https://github.com/Deon-D/TimeTrace/releases/latest) 下载 `TimeTrace-Windows-v1.10.zip`，解压后双击 `TimeTrace.exe`。项目根目录也提供该便携包；本次本机新版位于 `dist\v1.10\TimeTrace.exe`。已使用 v1.8 或更新版本的用户可从“··· → 检查更新”升级。
+在浏览器中从公开仓库的 [Releases 页面](https://github.com/Deon-D/TimeTrace/releases/latest) 手动下载 `TimeTrace-Windows-v1.11.zip`，解压后双击 `TimeTrace.exe`。项目根目录也提供该便携包；本机最新程序位于 `dist\TimeTrace.exe`，本次发布产物位于 `dist\v1.11\TimeTrace.exe`。
 
 沿用已有数据时，请从菜单退出旧版并备份 `Data`，再用新版 EXE 替换原程序，保留原有 `Data` 文件夹。直接在新目录启动会使用该目录自己的 `Data`。
 
-目标环境为 Windows 10 / 11，使用系统 .NET Framework 4.x。无需安装器、Python、Node.js 或 .NET SDK，也不需要登录账号。日常记录完全离线；只有主动检查、下载更新时需要联网。
+目标环境为 Windows 10 / 11，使用系统 .NET Framework 4.x。无需安装器、Python、Node.js 或 .NET SDK，也不需要登录账号。应用不上传数据；唯一联网例外是用户主动点击“检查更新”，从官方 GitHub 仓库读取版本信息并按用户操作下载正式软件更新。启动和后台运行时不自动发起网络请求。
 
 窗口顶部可切换 **TimeTrace** 和 **TaskTrace** 两个主页面；切换到 TaskTrace 时，TimeTrace 中已经开始的计时继续运行。本版没有新增运行依赖。
 
-v1.10 延续选定的 B「暖灰纸感」界面：米白底色、鼠尾草绿按钮和暖灰边框。TaskTrace 收紧了行高与留白，项目以分组卡片显示，子任务缩进排列；名称、计划完成日期和最新进展在同一行展示。窗口支持调整大小和最大化。
+v1.11 延续选定的 B「暖灰纸感」界面：米白底色、鼠尾草绿按钮和暖灰边框。TaskTrace 保留紧凑行高与留白，项目以分组卡片显示，子任务缩进排列；名称、计划完成日期和最新进展在同一行展示。窗口支持调整大小和最大化。
 
 ## 单实例运行
 
-同一 Windows 用户、同一登录会话中只运行一个 TimeTrace。重复双击会恢复已有窗口，包括已最小化或收起到托盘的窗口，不会启动第二份应用。即使 EXE 位于不同文件夹，或使用了不同的 `--data-dir` 参数，也共用这一限制；重复启动不会切换已运行应用的数据目录。不同 Windows 用户或登录会话分别管理自己的实例。
+同一 Windows 用户、同一登录会话中只运行一个 TimeTrace。重复双击会恢复已有窗口，包括已最小化或收起到托盘的窗口，不会启动第二份应用。即使 EXE 位于不同文件夹，也共用这一限制；重复启动不会切换已运行应用的数据目录。不同 Windows 用户或登录会话分别管理自己的实例。单实例通过本机命名 Mutex/Event 协调，不扫描旧版进程的程序目录。
 
 首次从旧版升级前，请先在旧版托盘右键菜单中选择“退出”或“结束记录并退出”。点击 X 只会收起窗口，不能代替退出。
+
+## 离线边界与数据目录
+
+- 应用业务数据仅在 `TimeTrace.exe` 旁的 `Data` 内读写，包括记录、任务、设置、备份及保存过程中的临时文件。CSV 固定导出到 `Data\Exports`，不能选择其他导出目录。
+- 记录与任务管理不联网，没有上传、云同步或遥测功能。唯一网络入口是用户主动点击“检查更新”：仅用 HTTPS GET 读取官方 `Deon-D/TimeTrace` 仓库的正式 Release 信息，下载更新 EXE 和 `SHA256SUMS.txt`，并仅接受其 GitHub 发布附件的受限重定向。禁止其他下载和上传；启动与后台运行时不自动请求网络。
+- 更新临时文件固定放在 EXE 旁的 `.updates` 内，不使用系统临时目录。旧程序副本用于更新期间的失败恢复；更新成功后会尝试清理，文件被 Windows 暂时占用时可能稍后才消失。业务数据始终保留在 `Data` 内。
+- 不支持通过命令行指定其他数据目录；不扫描其他业务目录，不自动寻找或合并旧版数据。
+- 不打开系统文件选择器，不启动外部资源管理器或浏览器。活动名称提示只使用当前已加载的本地记录。
+- 右上角“··· → 数据存储位置”显示当前本地数据路径；“··· → 关于与隐私”说明版本及访问边界；“··· → 检查更新”是用户手动触发的 GitHub 更新入口。
+
+上述边界针对应用主动进行的业务文件访问和网络行为。Windows 与 .NET 仍负责正常的系统运行库、字体加载和网络栈行为，不等同于应用扫描其他业务目录；本应用没有宣称提供操作系统级沙箱隔离。
 
 ## 日常使用
 
@@ -26,7 +37,7 @@ v1.10 延续选定的 B「暖灰纸感」界面：米白底色、鼠尾草绿按
 2. 点选一个或多个预设标签，再次点击可取消选中；每条记录最多选择 12 个标签，也可以不选标签。
 3. 单击“开始记录”。计时期间，活动名称和标签保持锁定。
 4. 单击“结束并保存”，保存这一段时间。
-5. 双击历史记录，可以修改活动名称、标签及起止时间，或删除记录。右上角“···”菜单可导出全部已完成记录为 CSV。
+5. 双击历史记录，可以修改活动名称、标签及起止时间，或删除记录。右上角“···”菜单可将全部已完成记录导出为 CSV，文件固定保存在 `Data\Exports`。
 
 标签区域的“管理”或“··· → 管理预设标签”可添加、移除常用标签，最多保留 24 个预设标签；修改后点击“保存标签”。移除预设不会删除历史记录中的标签。请先结束当前计时，再管理预设标签。
 
@@ -84,26 +95,31 @@ v1.10 延续选定的 B「暖灰纸感」界面：米白底色、鼠尾草绿按
 ## 数据、升级与备份
 
 - 数据保存在 `TimeTrace.exe` 旁的 `Data\timetrace.json` 中，不依赖云端服务。`Projects` 字段保存项目及子任务、稳定编号、优先级和计划完成日期；v1.5 增加子任务进度百分比及进展历史，窗口置顶设置也保存在同一文件中。
-- v1.10 沿用 v1.9 引入的 `TaskLink` 活动关联快照，本次只调整任务界面与详情入口，不改变数据格式。旧记录缺少此字段时保持为自由活动；项目和任务的改名或删除不会清除快照。
-- v1.10 保留原有 `DueUtc` 存储格式，旧截止时间按其本地日期显示和判断超期，其中的时分不再影响超期判断；不会批量改写旧时间戳。进展历史的更新时间保持不变。
-- v1.10 可读取旧版数据：缺少进度字段的旧子任务已完成则进度设为 `100%`，否则设为 `0%`，进展历史初始为空。旧数据缺少计划完成日期或置顶设置时，分别默认为无计划完成日期、不置顶；读取 v1.2 数据时仍会补充分配编号，将缺少的优先级设为“中”。升级前从菜单明确退出旧版、备份完整的 `Data` 文件夹，再替换程序；只需保留原有 `Data` 文件夹即可继续使用已有记录。
+- v1.11 沿用原有 JSON 数据格式及 `TaskLink` 活动关联快照，不清空已有记录。旧记录缺少关联字段时保持为自由活动；项目和任务的改名或删除不会清除快照。
+- v1.11 保留原有 `DueUtc` 存储格式，旧截止时间按其本地日期显示和判断超期，其中的时分不再影响超期判断；不会批量改写旧时间戳。进展历史的更新时间保持不变。
+- v1.11 可读取旧版数据：缺少进度字段的旧子任务已完成则进度设为 `100%`，否则设为 `0%`，进展历史初始为空。旧数据缺少计划完成日期或置顶设置时，分别默认为无计划完成日期、不置顶；读取 v1.2 数据时仍会补充分配编号，将缺少的优先级设为“中”。升级前从菜单明确退出旧版、备份完整的 `Data` 文件夹，再替换程序；只需保留原有 `Data` 文件夹即可继续使用已有记录。
 - 升级后不要再用 v1.8 或更早版本写入这份数据：旧版不认识 `TaskLink`，保存时会丢失活动关联；关联了超过 80 字名称的子任务时，旧版还可能无法读取。v1.4 或更早版本也可能丢失进度百分比、进展历史等字段。需要回退时，请使用升级前的备份。
 - 搬迁应用时，将 `TimeTrace.exe` 和 `Data` 文件夹一起复制。
 - 备份前从菜单选择退出，不要仅点击 X。随后复制完整的 `Data` 文件夹；覆盖恢复前保留当前文件夹的副本。
-- CSV 用于查看和分析已完成的时间记录，包含每条记录的项目／子任务关联快照，但不包含完整项目列表、进度历史或恢复应用所需的全部状态；完整备份请复制 `Data` 文件夹。
-- 建议放在有写入权限的位置，例如用户文件夹，避免放在 `Program Files` 等受保护目录。
+- CSV 固定保存在 `Data\Exports`，用于查看和分析已完成的时间记录，包含每条记录的项目／子任务关联快照，但不包含完整项目列表、进度历史或恢复应用所需的全部状态；完整备份请在应用退出后手动复制 `Data` 文件夹。
+- 清理旧版程序时，旧 `Data` 独立归档保留，不上传、不合并。应用不会读取这些归档；恢复记录需由用户退出程序后，手动将所需完整 `Data` 放到当前 EXE 旁。
+- 请将程序放在本机有写入权限的普通文件夹中，避免 `Program Files` 等受保护目录，不使用网络目录或指向其他目录的链接作为数据位置。
 
-## 检查和安装更新
+## 用户手动触发的软件更新
 
-v1.8 新增手动更新入口。右上角“··· → 检查更新”会连接公开的 [Deon-D/TimeTrace](https://github.com/Deon-D/TimeTrace) 仓库，检查最新正式 Release；不使用草稿或预发布版本，也不会降级。打开应用时不会自动联网检查。
+应用启动和后台运行时不检查更新。只有用户点击右上角“··· → 检查更新”后，才通过 HTTPS GET 读取官方 GitHub 仓库 `Deon-D/TimeTrace` 的最新正式 Release；不使用草稿或预发布版本，也不会降级。
 
-1. 打开“检查更新”，查看当前版本、可用版本及更新说明。未发现新版时可稍后“重新检查”，也可打开 [发布页面](https://github.com/Deon-D/TimeTrace/releases/latest)。
-2. 点击“下载更新”。应用下载新 EXE 和 `SHA256SUMS.txt`，核对 SHA-256、产品名称及文件版本；校验失败时不安装。
-3. 下载并校验通过后，点击“重启并更新”才会安装。正在计时的活动会先结束并保存；保存失败时不会退出或安装。更新保留原数据目录及全部 `Data` 内容。
+1. 点击“检查更新”，查看版本及更新说明。
+2. 如有新版，点击“下载更新”。应用仅下载该正式版本的 `TimeTrace.exe` 和 `SHA256SUMS.txt`，校验 SHA-256、产品名称和文件版本；校验失败不安装。
+3. 校验完成后，点击“重启并更新”安装。正在计时的活动先结束并保存；保存失败时不退出、不安装。更新保留原 `Data`。
 
-安装前会在原程序旁保留 `TimeTrace.exe.previous-…` 旧 EXE 备份，再替换程序并重启。如果 Windows 拒绝启动新版，会尝试恢复旧 EXE；若另一个实例已启动或恢复失败，则保留备份并提示其路径。这不包含新版启动后任意崩溃的自动回滚。更新期间请等待重启完成。
+更新只允许官方仓库及其 GitHub 发布附件的受限重定向，不发送业务数据，不上传文件，也不下载其他内容。仅在用户手动更新时使用 Windows 已配置的固定代理（如有）；不执行自动代理发现，不下载或运行 PAC 脚本，请求不使用默认账号凭据，也不读取其他业务目录。
 
-使用应用内更新时，请保持程序文件名为 `TimeTrace.exe`，并放在当前用户有写入权限的目录。取消或关闭更新窗口不会安装已下载的版本。v1.8 或更新版本可直接检查更新并升级至 v1.10。v1.7 或更早版本没有更新入口，首次升级到支持更新的版本需要从发布页面手动下载：退出旧版、备份 `Data`，替换原目录的 `TimeTrace.exe` 并保留 `Data`；可直接使用最新版本，之后再使用应用内更新。
+临时文件位于程序旁的 `.updates`，旧程序副本用于更新期间的失败恢复。更新成功后，新主窗口启动后会延迟数秒开始清理本应用 `.updates` 中已完成的更新目录，最多尝试 5 次；若 Windows 暂时锁定文件，下次手动更新时还会尝试清理，因此文件不一定立即消失。更新失败时需保留的恢复副本不属于此类清理。更新期间请等待重启完成。
+
+也可在应用外使用浏览器访问 [发布页面](https://github.com/Deon-D/TimeTrace/releases/latest)，手动下载便携包：明确退出旧程序、备份完整 `Data`，用新版 EXE 替换原程序并保留 `Data`。直接在新目录启动会使用新目录自己的 `Data`。`SHA256SUMS.txt` 同时供用户在应用外校验下载文件。
+
+后续只保留最新发布包及 Release，源码历史和用户数据归档独立保留。
 
 ## 从源代码构建
 
@@ -118,39 +134,41 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 需要将构建产物放在独立目录并执行测试时：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Test -OutputDirectory 'dist\v1.10'
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Test -OutputDirectory 'dist\v1.11'
 ```
 
 也可以在资源管理器中右键 `build.ps1`，选择“使用 PowerShell 运行”。Windows 默认不会通过双击执行 `.ps1` 脚本。
 
-使用默认输出目录并运行全部三套测试：
+使用默认输出目录并运行全部四套测试：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Test
 ```
 
-`-Test` 依次运行以下三套测试；任一套失败会使构建命令失败：
+`-Test` 依次运行以下四套测试；任一套失败会使构建命令失败：
 
 - `StorageTests`：存储、计时状态、标签、项目任务、日期计算及活动关联快照。
 - `SingleInstanceTests`：跨进程互斥、恢复窗口通知、正常退出与异常退出后的锁释放。
-- `UpdateTests`：版本与 Release 解析、下载地址限制、SHA-256 和 EXE 版本校验、替换与启动失败回滚，以及保留用户数据。
+- `PrivacyTests`：离线边界和数据路径限制检查。
+- `UpdateTests`：手动更新的请求范围、发布版本解析、下载校验、安装恢复和临时文件清理检查。
 
-测试使用 `build` 下独立的临时目录及测试进程，不修改实际记录，也不依赖在线 Release。测试数据保留在该目录中，便于检查。运行应用构建产物前，仍需退出已运行的 TimeTrace。
+测试使用 `build` 下独立的测试目录及测试进程，不修改实际记录，也不连接在线服务。测试数据保留在该目录中，便于检查。运行应用构建产物前，仍需退出已运行的 TimeTrace。
 
-[Windows CI](https://github.com/Deon-D/TimeTrace/actions/workflows/verify.yml) 在推送到 `main`、提交 Pull Request 时执行相同的构建与三套测试，也可在 Actions 的“Verify Windows build”中选择“Run workflow”手动运行。配置位于 `.github/workflows/verify.yml`，使用 GitHub Windows runner，命令为 `./build.ps1 -Test -OutputDirectory 'dist\ci'`。
+[Windows CI](https://github.com/Deon-D/TimeTrace/actions/workflows/verify.yml) 在推送到 `main`、提交 Pull Request 时执行相同的构建与四套测试，也可在 Actions 的“Verify Windows build”中选择“Run workflow”手动运行。配置位于 `.github/workflows/verify.yml`，使用 GitHub Windows runner，命令为 `./build.ps1 -Test -OutputDirectory 'dist\ci'`。
 
 ## 本次验证
 
-v1.10 主程序编译成功。已用独立样例数据实际检查默认及最小窗口宽度下的单行布局、长标题与进展省略、无日期和无进展状态，以及双击名称或进展打开完整详情、从详情进入编辑和更新进展的操作。测试不修改实际记录。
+v1.11 编译成功。本机通过 407 项存储、10 项单实例、60 项目录隐私边界及 104 项受限更新检查；另 2 项文件符号链接检查因 Windows 未授予创建权限跳过，目录联接和硬链接检查已执行通过。测试均使用独立目录，不修改实际记录。
 
-现有三套测试由仓库的 [Verify Windows build 工作流](https://github.com/Deon-D/TimeTrace/actions/workflows/verify.yml) 执行，请查看本次发布提交对应的 Actions 记录。
+已实际验证菜单及固定目录 CSV 导出，同源更新代码也已成功读取官方 GitHub 版本信息。完整四套测试在 [Verify Windows build 工作流](https://github.com/Deon-D/TimeTrace/actions/workflows/verify.yml) 执行，请查看本次发布提交对应的结果。
 
 ## 发布维护
 
-1. 递增 `src/AssemblyInfo.cs` 的 `AssemblyVersion`、`AssemblyFileVersion` 及 `src/app.manifest` 的 `assemblyIdentity version`，三者保持一致。正式 Release 标签使用对应的 `v主版本.次版本[.修订版]`，例如文件版本 `1.10.0.0` 对应 `v1.10`；文件版本必须与标签规范化后的版本一致。
-2. 执行构建和三套测试，并确认 Windows CI 通过。更新说明中的版本、验证结果和包名须与实际产物一致。
+1. 递增 `src/AssemblyInfo.cs` 的 `AssemblyVersion`、`AssemblyFileVersion` 及 `src/app.manifest` 的 `assemblyIdentity version`，三者保持一致。正式 Release 标签使用对应的 `v主版本.次版本[.修订版]`，例如文件版本 `1.11.0.0` 对应 `v1.11`；文件版本必须与标签规范化后的版本一致。
+2. 执行构建和四套测试，并确认 Windows CI 通过。更新说明中的版本、验证结果和包名须与实际产物一致。
 3. 用同一份构建的 `TimeTrace.exe` 和 `使用说明.txt` 制作便携 ZIP，不包含 `Data`、测试数据或本机配置。计算最终 EXE 的 SHA-256，生成 UTF-8 的 `SHA256SUMS.txt`；至少包含一行 `<64 位十六进制哈希>  TimeTrace.exe`，文件名必须完全一致。可同时写入便携 ZIP 的哈希。
-4. 在 [仓库 Releases](https://github.com/Deon-D/TimeTrace/releases) 创建对应标签的草稿，上传三个附件：`TimeTrace.exe`、`SHA256SUMS.txt`、`TimeTrace-Windows-v版本.zip`。确认附件完整、版本和哈希正确后发布为正式 Release，并设为最新版本。应用内更新需要前两个独立附件，仅上传 ZIP 不足以更新。
+4. 在 [仓库 Releases](https://github.com/Deon-D/TimeTrace/releases) 创建对应标签的草稿，上传三个附件：`TimeTrace.exe`、`SHA256SUMS.txt`、`TimeTrace-Windows-v版本.zip`。确认附件完整、版本和哈希正确后发布为正式 Release，并设为最新版本。用户在应用内手动更新时需要前两个独立附件，ZIP 供应用外手动下载；只上传 ZIP 不足以支持应用内更新。
+5. 确认最新版本可用后，清理本机、仓库当前目录和 Releases 中的旧版程序与发布包，只保留最新版；源码提交历史无需清理。旧版目录中的 `Data` 单独归档，禁止与其他数据合并或上传。保留最新的 `dist\TimeTrace.exe` 及本次版本目录，更新下载说明。
 
 ## 设计与项目文件
 
@@ -158,11 +176,11 @@ v1.10 主程序编译成功。已用独立样例数据实际检查默认及最�
 
 - `src`：C# 桌面应用源码与 Windows manifest。
 - `tests\StorageTests.cs`：存储、计时状态、标签、任务及时间计算等检查。
-- `tests\SingleInstanceTests.cs`、`tests\UpdateTests.cs`：单实例与更新检查。
+- `tests\SingleInstanceTests.cs`、`tests\PrivacyTests.cs`、`tests\UpdateTests.cs`：单实例、业务数据边界与受限手动更新检查。
 - `build.ps1`：构建与测试入口。
 - `.github\workflows\verify.yml`：Windows CI 构建与测试。
-- `dist\TimeTrace.exe`：默认开发构建产物；本次新版位于 `dist\v1.10\TimeTrace.exe`。
+- `dist\TimeTrace.exe`：默认构建及本机最新程序；本次发布产物位于 `dist\v1.11\TimeTrace.exe`。
 - `dist\使用说明.txt`：随便携版交付的使用说明。
-- `TimeTrace-Windows-v1.10.zip`：便携版发布包。
+- `TimeTrace-Windows-v1.11.zip`：便携版发布包。
 
 本版聚焦本地个人记录，尚未提供跨设备同步。

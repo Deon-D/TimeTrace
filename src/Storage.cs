@@ -101,6 +101,7 @@ namespace TimeTrace
     public sealed class DataStore
     {
         private readonly JavaScriptSerializer serializer;
+        private readonly LocalFileScope fileScope;
         public AppData Data { get; private set; }
         public string FilePath { get; private set; }
         public string RecoveryMessage { get; private set; }
@@ -109,9 +110,9 @@ namespace TimeTrace
         {
             if (String.IsNullOrWhiteSpace(directory))
                 throw new ArgumentException("数据文件夹不能为空。", "directory");
-            directory = Path.GetFullPath(directory);
-            Directory.CreateDirectory(directory);
-            FilePath = Path.Combine(directory, "timetrace.json");
+            fileScope = new LocalFileScope(directory);
+            using (fileScope.Enter(true)) { }
+            FilePath = Path.Combine(fileScope.RootPath, "timetrace.json");
             RecoveryMessage = String.Empty;
             serializer = new JavaScriptSerializer();
             serializer.MaxJsonLength = 64 * 1024 * 1024;
@@ -121,9 +122,14 @@ namespace TimeTrace
 
         private void Load()
         {
+            using (fileScope.Enter(false)) LoadCore();
+        }
+
+        private void LoadCore()
+        {
             string backupPath = FilePath + ".bak";
             Exception primaryError = null;
-            if (File.Exists(FilePath))
+            if (fileScope.FileExists(FilePath))
             {
                 try
                 {
@@ -139,7 +145,7 @@ namespace TimeTrace
                 }
             }
 
-            if (File.Exists(backupPath))
+            if (fileScope.FileExists(backupPath))
             {
                 try { Data = ReadData(backupPath); }
                 catch (Exception ex)
@@ -147,9 +153,10 @@ namespace TimeTrace
                     throw new InvalidDataException("数据文件和备份无法读取。原文件已保留，请先复制 Data 文件夹，再检查文件或联系维护者。\n" + FilePath, ex);
                 }
                 string preserved = null;
-                if (File.Exists(FilePath))
+                if (fileScope.FileExists(FilePath))
                 {
                     preserved = FilePath + ".corrupt-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                    if (fileScope.FileExists(preserved)) throw new IOException("损坏数据的保留文件已存在。");
                     File.Move(FilePath, preserved);
                 }
                 Save();
@@ -176,7 +183,9 @@ namespace TimeTrace
 
         private AppData ReadData(string path)
         {
-            var raw = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(path, Encoding.UTF8));
+            string content;
+            using (StreamReader reader = new StreamReader(fileScope.OpenRead(path), Encoding.UTF8)) content = reader.ReadToEnd();
+            var raw = serializer.Deserialize<Dictionary<string, object>>(content);
             AppData result = raw == null ? null : serializer.ConvertToType<AppData>(raw);
             MigrateTaskNumbers(result, raw);
             MigrateTaskProgress(result, raw);
@@ -498,27 +507,46 @@ namespace TimeTrace
 
         public void Save()
         {
+            using (fileScope.Enter(false)) SaveCore();
+        }
+
+        private void SaveCore()
+        {
             Validate(Data);
             string content = serializer.Serialize(Data);
             string tempPath = FilePath + ".tmp-" + Guid.NewGuid().ToString("N");
+            string backupTempPath = FilePath + ".tmp-" + Guid.NewGuid().ToString("N");
+            fileScope.FileExists(FilePath);
+            fileScope.FileExists(FilePath + ".bak");
             try
             {
                 byte[] bytes = new UTF8Encoding(false).GetBytes(content);
-                using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                using (var stream = fileScope.CreateNew(tempPath))
                 {
                     stream.Write(bytes, 0, bytes.Length);
                     stream.Flush(true);
                 }
-                if (File.Exists(FilePath))
-                    File.Replace(tempPath, FilePath, FilePath + ".bak", true);
-                else
-                    File.Move(tempPath, FilePath);
+                if (fileScope.FileExists(FilePath))
+                {
+                    // Read only through a verified, non-link handle. Publish
+                    // the complete previous main file before publishing the new
+                    // main file; a failed final rename leaves main unchanged and
+                    // the backup holding that same recoverable previous state.
+                    using (var previous = fileScope.OpenRead(FilePath))
+                    using (var backup = fileScope.CreateNew(backupTempPath))
+                    {
+                        previous.CopyTo(backup);
+                        backup.Flush(true);
+                    }
+                    fileScope.Publish(backupTempPath, FilePath + ".bak");
+                }
+                fileScope.Publish(tempPath, FilePath);
             }
             finally
             {
-                if (File.Exists(tempPath))
+                foreach (string temporary in new[] { tempPath, backupTempPath })
                 {
-                    try { File.Delete(tempPath); }
+                    try { if (fileScope.FileExists(temporary)) File.Delete(temporary); }
                     catch (IOException) { }
                     catch (UnauthorizedAccessException) { }
                 }
@@ -883,13 +911,22 @@ namespace TimeTrace
             return end > start ? end - start : TimeSpan.Zero;
         }
 
+        public string ExportCsv()
+        {
+            string path = Path.Combine(fileScope.RootPath, "Exports", "TimeTrace-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".csv");
+            ExportCsv(path);
+            return path;
+        }
+
         public void ExportCsv(string path)
         {
-            string fullPath = Path.GetFullPath(path);
-            if (String.Equals(fullPath, FilePath, StringComparison.OrdinalIgnoreCase) ||
-                String.Equals(fullPath, FilePath + ".bak", StringComparison.OrdinalIgnoreCase))
-                throw new ArgumentException("不能覆盖数据文件，请选择 CSV 文件名。");
-            using (var writer = new StreamWriter(fullPath, false, new UTF8Encoding(true)))
+            string fullPath = fileScope.EnsurePath(path);
+            string exports = Path.Combine(fileScope.RootPath, "Exports");
+            if (!String.Equals(Path.GetDirectoryName(fullPath), exports, StringComparison.OrdinalIgnoreCase) ||
+                !String.Equals(Path.GetExtension(fullPath), ".csv", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("离线版只允许将 CSV 导出到自己的 Data\\Exports 文件夹。");
+            using (fileScope.EnterExportDirectory())
+            using (var writer = new StreamWriter(fileScope.CreateNew(fullPath), new UTF8Encoding(true)))
             {
                 writer.WriteLine("事件,标签,开始时间（本地）,结束时间（本地）,时长（秒）,时长（时:分:秒）,项目ID,项目编号,项目,子任务ID,子任务编号,子任务");
                 foreach (TimeRecord record in Data.Records.OrderBy(r => r.StartUtc))

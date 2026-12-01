@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Cache;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
@@ -12,6 +13,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace TimeTrace
 {
@@ -167,34 +169,39 @@ namespace TimeTrace
             string tag = release.VersionText;
             if (ParseVersion(tag) != release.Version || !SameUrl(release.ExeUrl, RepositoryUrl + "/releases/download/" + Uri.EscapeDataString(tag) + "/TimeTrace.exe") ||
                 !SameUrl(release.ChecksumsUrl, RepositoryUrl + "/releases/download/" + Uri.EscapeDataString(tag) + "/SHA256SUMS.txt")) throw new InvalidDataException("更新地址无效。");
-            string folder = Path.Combine(Path.GetTempPath(), "TimeTrace-Update-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(folder);
+            string appRoot = ApplicationRoot();
+            CleanupCompletedUpdates();
+            string folder = Path.Combine(appRoot, ".updates", Guid.NewGuid().ToString("N"));
+            LocalFileScope scope = new LocalFileScope(appRoot);
+            using (scope.EnterDirectory(folder, true)) { }
             string source = Path.Combine(folder, "TimeTrace.new.exe");
             try
             {
                 string hash = ParseChecksum(Encoding.UTF8.GetString(DownloadBytes(new Uri(release.ChecksumsUrl), 65536, cancellation, null)));
                 byte[] bytes = DownloadBytes(new Uri(release.ExeUrl), MaximumExeSize, cancellation, progress);
                 if (bytes.LongLength != release.ExeSize) throw new InvalidDataException("更新文件下载不完整。");
-                File.WriteAllBytes(source, bytes);
+                using (scope.EnterDirectory(folder, false))
+                using (FileStream output = scope.CreateNew(source)) { output.Write(bytes, 0, bytes.Length); output.Flush(true); }
                 cancellation.ThrowIfCancellationRequested();
                 VerifyExecutable(source, hash, release.Version);
                 InstallRequest request = new InstallRequest { SourceHash = hash, Version = release.Version.ToString() };
                 string requestFile = Path.Combine(folder, "install.json");
-                WriteRequest(requestFile, request);
+                WriteRequest(requestFile, request, appRoot);
                 if (progress != null) progress(100);
                 return new PreparedUpdate { RequestFile = requestFile, VersionText = tag };
             }
             catch
             {
-                TryDelete(source);
-                TryDelete(Path.Combine(folder, "install.json"));
-                TryDeleteEmptyDirectory(folder);
+                TryDelete(scope, source);
+                TryDelete(scope, Path.Combine(folder, "install.json"));
+                TryDeleteStage(scope, folder);
                 throw;
             }
         }
 
         private static byte[] DownloadBytes(Uri initial, long maximum, CancellationToken cancellation, Action<int> progress)
         {
+            if (!IsAllowedDownloadAddress(initial)) throw new InvalidDataException("只允许下载 TimeTrace 官方更新信息和附件。");
             ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; // TLS 1.2 on .NET Framework.
             using (CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation))
             {
@@ -203,13 +210,20 @@ namespace TimeTrace
                 for (int redirect = 0; redirect < 6; redirect++)
                 {
                     timeout.Token.ThrowIfCancellationRequested();
-                    if (!IsAllowedDownloadAddress(address)) throw new InvalidDataException("更新下载跳转到不受信任的地址。");
+                    if (!IsAllowedRedirectAddress(initial, address)) throw new InvalidDataException("更新下载跳转到不受信任的地址。");
                     HttpWebRequest request = (HttpWebRequest)WebRequest.Create(address);
+                    request.Method = "GET";
+                    request.UseDefaultCredentials = false;
+                    request.Credentials = null;
+                    request.CookieContainer = null;
+                    request.CachePolicy = new RequestCachePolicy(RequestCacheLevel.NoCacheNoStore);
+                    // A fixed system proxy may transport these GitHub GETs;
+                    // never use PAC/WPAD, automatic discovery or credentials.
+                    request.Proxy = StaticProxy();
                     request.UserAgent = "TimeTrace/" + CurrentVersion;
                     request.Accept = address.Host == "api.github.com" ? "application/vnd.github+json" : "application/octet-stream";
                     request.Timeout = 20000; request.ReadWriteTimeout = 20000; request.AllowAutoRedirect = false;
                     request.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
-                    if (request.Proxy != null) request.Proxy.Credentials = CredentialCache.DefaultCredentials;
                     using (timeout.Token.Register(delegate { request.Abort(); }))
                     {
                         try
@@ -253,78 +267,236 @@ namespace TimeTrace
 
         internal static bool IsAllowedDownloadAddress(Uri uri)
         {
-            if (uri == null || uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort || uri.UserInfo.Length != 0 || uri.Fragment.Length != 0) return false;
-            if (uri.Host == "api.github.com") return uri.AbsolutePath.StartsWith("/repos/Deon-D/TimeTrace/", StringComparison.OrdinalIgnoreCase);
-            if (uri.Host == "github.com") return uri.AbsolutePath.StartsWith("/Deon-D/TimeTrace/releases/download/", StringComparison.OrdinalIgnoreCase);
-            return uri.Host == "release-assets.githubusercontent.com" || uri.Host == "objects.githubusercontent.com";
+            if (!IsHttpsAddress(uri) || uri.Query.Length != 0) return false;
+            if (String.Equals(uri.AbsoluteUri, LatestApi, StringComparison.Ordinal)) return true;
+            return uri.Host == "github.com" && Regex.IsMatch(uri.AbsolutePath,
+                @"^/Deon-D/TimeTrace/releases/download/v?\d{1,5}\.\d{1,5}(?:\.\d{1,5}){0,2}/(?:TimeTrace\.exe|SHA256SUMS\.txt)$", RegexOptions.CultureInvariant);
+        }
+
+        private static bool IsHttpsAddress(Uri uri)
+        {
+            return uri != null && uri.IsAbsoluteUri && uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort && uri.UserInfo.Length == 0 && uri.Fragment.Length == 0;
+        }
+
+        internal static Uri ParseStaticProxy(bool enabled, string setting)
+        {
+            if (!enabled || String.IsNullOrWhiteSpace(setting)) return null;
+            string address = setting.Trim();
+            if (Regex.IsMatch(address, @"^https?\s*=", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+            {
+                string https = null, http = null;
+                foreach (string entry in address.Split(';'))
+                {
+                    if (String.IsNullOrWhiteSpace(entry)) continue;
+                    string[] pair = entry.Split(new[] { '=' }, 2);
+                    if (pair.Length != 2) throw new InvalidDataException("系统固定代理配置无效。");
+                    string name = pair[0].Trim();
+                    if (String.Equals(name, "https", StringComparison.OrdinalIgnoreCase))
+                    { if (https != null) throw new InvalidDataException("系统固定代理重复。"); https = pair[1].Trim(); }
+                    else if (String.Equals(name, "http", StringComparison.OrdinalIgnoreCase))
+                    { if (http != null) throw new InvalidDataException("系统固定代理重复。"); http = pair[1].Trim(); }
+                }
+                address = https ?? http;
+                if (String.IsNullOrWhiteSpace(address)) throw new InvalidDataException("系统固定代理地址不能为空。");
+            }
+            if (address.IndexOf("://", StringComparison.Ordinal) < 0) address = "http://" + address;
+            Uri uri;
+            if (!Uri.TryCreate(address, UriKind.Absolute, out uri) || (uri.Scheme != "http" && uri.Scheme != "https") ||
+                String.IsNullOrEmpty(uri.Host) || uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0 || uri.AbsolutePath != "/")
+                throw new InvalidDataException("系统固定代理地址无效，不接受凭据、文件或脚本地址。");
+            return uri;
+        }
+
+        private static IWebProxy StaticProxy()
+        {
+            using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings", false))
+            {
+                if (key == null) return null;
+                Uri uri = ParseStaticProxy(Convert.ToInt32(key.GetValue("ProxyEnable", 0), CultureInfo.InvariantCulture) != 0,
+                    key.GetValue("ProxyServer", "") as string);
+                return uri == null ? null : new WebProxy(uri) { Credentials = null, UseDefaultCredentials = false, BypassProxyOnLocal = false };
+            }
+        }
+
+        internal static bool IsAllowedRedirectAddress(Uri initial, Uri next)
+        {
+            if (!IsAllowedDownloadAddress(initial) || !IsHttpsAddress(next)) return false;
+            if (String.Equals(initial.AbsoluteUri, next.AbsoluteUri, StringComparison.Ordinal)) return true;
+            // CDN addresses are accepted only as redirects from one validated
+            // executable/checksum request, never as independent downloads.
+            if (initial.Host != "github.com") return false;
+            return (next.Host == "release-assets.githubusercontent.com" || next.Host == "objects.githubusercontent.com") &&
+                Regex.IsMatch(next.AbsolutePath, @"^/github-production-release-asset(?:-[a-z0-9]+)?/[^/]+/.+$", RegexOptions.CultureInvariant);
         }
 
         internal static string FileHash(string path)
         {
-            using (SHA256 sha = SHA256.Create()) using (FileStream file = File.OpenRead(path))
+            LocalFileScope scope = new LocalFileScope(Path.GetDirectoryName(path));
+            using (scope.Enter(false))
+            using (SHA256 sha = SHA256.Create())
+            using (FileStream file = scope.OpenRead(path))
                 return BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "").ToLowerInvariant();
         }
+
         internal static void VerifyExecutable(string path, string expectedHash, Version expectedVersion)
         {
-            if (!HashPattern.IsMatch(expectedHash ?? "") || !String.Equals(FileHash(path), expectedHash, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("更新文件校验失败，请重新下载。");
-            FileVersionInfo info = FileVersionInfo.GetVersionInfo(path);
-            Version version;
-            if (info.ProductName != "TimeTrace" || !Version.TryParse(info.FileVersion, out version) || NormalizeVersion(version) != expectedVersion)
-                throw new InvalidDataException("更新程序版本与发布信息不一致。");
+            LocalFileScope scope = new LocalFileScope(Path.GetDirectoryName(path));
+            using (scope.Enter(false))
+            using (FileStream file = scope.OpenRead(path))
+            using (SHA256 sha = SHA256.Create())
+            {
+                string actual = BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "").ToLowerInvariant();
+                if (!HashPattern.IsMatch(expectedHash ?? "") || !String.Equals(actual, expectedHash, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("更新文件校验失败，请重新下载。");
+                // Keep the inspected regular file open without write/delete sharing
+                // while Windows reads its version resource.
+                FileVersionInfo info = FileVersionInfo.GetVersionInfo(path);
+                Version version;
+                if (info.ProductName != "TimeTrace" || !Version.TryParse(info.FileVersion, out version) || NormalizeVersion(version) != expectedVersion)
+                    throw new InvalidDataException("更新程序版本与发布信息不一致。");
+            }
+        }
+
+        private static string ApplicationRoot()
+        {
+            string executable = Path.GetFullPath(Application.ExecutablePath);
+            if (String.Equals(Path.GetFileName(executable), HostFileName, StringComparison.OrdinalIgnoreCase))
+            {
+                string stage = Path.GetDirectoryName(executable);
+                string updates = Path.GetDirectoryName(stage);
+                if (Path.GetFileName(updates) != ".updates" || !Regex.IsMatch(Path.GetFileName(stage), @"^[0-9a-f]{32}$"))
+                    throw new InvalidDataException("更新助手必须位于程序自身的 .updates 暂存目录。");
+                return Path.GetDirectoryName(updates);
+            }
+            if (!String.Equals(Path.GetFileName(executable), "TimeTrace.exe", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("请将程序命名为 TimeTrace.exe 后再安装更新。");
+            return Path.GetDirectoryName(executable);
+        }
+
+        private static void CopyNew(LocalFileScope scope, string source, string destination)
+        {
+            using (FileStream input = scope.OpenRead(source))
+            using (FileStream output = scope.CreateNew(destination)) { input.CopyTo(output); output.Flush(true); }
         }
 
         public static void LaunchInstaller(PreparedUpdate update, string dataDirectory)
         {
             if (update == null) throw new ArgumentNullException("update");
-            string folder = ValidateStage(update.RequestFile);
-            InstallRequest request = ReadRequest(update.RequestFile);
-            request.Target = Path.GetFullPath(Application.ExecutablePath);
-            if (!String.Equals(Path.GetFileName(request.Target), "TimeTrace.exe", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("请将程序命名为 TimeTrace.exe 后再安装更新。");
-            VerifyExecutable(Path.Combine(folder, "TimeTrace.new.exe"), request.SourceHash, ParseVersion(request.Version));
-            request.DataDirectory = Path.GetFullPath(dataDirectory);
-            using (Process current = Process.GetCurrentProcess()) { request.ParentId = current.Id; request.ParentStartUtcTicks = current.StartTime.ToUniversalTime().Ticks; }
-            request.TargetHash = FileHash(request.Target);
-            if ((File.GetAttributes(request.Target) & FileAttributes.ReadOnly) != 0) throw new IOException("程序文件为只读，请先将 TimeTrace 放到可写入的文件夹。");
-            string probe = Path.Combine(Path.GetDirectoryName(request.Target), ".TimeTrace-write-check-" + Guid.NewGuid().ToString("N"));
-            using (FileStream check = new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose)) { }
-            WriteRequest(update.RequestFile, request);
-            string helper = Path.Combine(folder, HostFileName);
-            File.Copy(request.Target, helper, true);
-            using (Process child = Process.Start(new ProcessStartInfo(helper, "--apply-update " + QuoteArgument(update.RequestFile))
+            string appRoot = ApplicationRoot();
+            string folder = ValidateStage(update.RequestFile, appRoot);
+            LocalFileScope scope = new LocalFileScope(appRoot);
+            using (scope.EnterDirectory(folder, false))
             {
-                UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden, WorkingDirectory = folder
-            })) { if (child == null) throw new IOException("无法启动更新程序。"); }
+                InstallRequest request = ReadRequest(update.RequestFile, appRoot);
+                request.Target = Path.Combine(appRoot, "TimeTrace.exe");
+                request.DataDirectory = scope.EnsurePath(dataDirectory);
+                using (Process current = Process.GetCurrentProcess()) { request.ParentId = current.Id; request.ParentStartUtcTicks = current.StartTime.ToUniversalTime().Ticks; }
+                request.TargetHash = FileHash(request.Target);
+                ValidateRequestPaths(request, appRoot);
+                VerifyExecutable(Path.Combine(folder, "TimeTrace.new.exe"), request.SourceHash, ParseVersion(request.Version));
+                WriteRequest(update.RequestFile, request, appRoot);
+                string helper = Path.Combine(folder, HostFileName);
+                CopyNew(scope, request.Target, helper);
+                // Hold this validated executable open until it has been launched.
+                try
+                {
+                    using (FileStream pinnedHelper = scope.OpenRead(helper))
+                    using (Process child = Process.Start(new ProcessStartInfo(helper, "--apply-update " + QuoteArgument(update.RequestFile))
+                    {
+                        UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden, WorkingDirectory = folder
+                    })) { if (child == null) throw new IOException("无法启动更新程序。"); }
+                }
+                catch { CreateMarker(scope, Path.Combine(folder, "complete")); throw; }
+            }
         }
+
         public static void CancelInstall(PreparedUpdate update)
         {
             if (update == null) return;
-            try { File.WriteAllText(Path.Combine(ValidateStage(update.RequestFile), "cancel"), "cancel", Encoding.UTF8); } catch { }
+            try
+            {
+                string appRoot = ApplicationRoot();
+                string folder = ValidateStage(update.RequestFile, appRoot);
+                LocalFileScope scope = new LocalFileScope(appRoot);
+                using (scope.EnterDirectory(folder, false))
+                {
+                    CreateMarker(scope, Path.Combine(folder, "cancel"));
+                    if (!scope.FileExists(Path.Combine(folder, HostFileName))) CreateMarker(scope, Path.Combine(folder, "complete"));
+                }
+                CleanupCompletedUpdates();
+            }
+            catch { }
         }
 
-        internal static string ValidateStage(string requestFile)
+        internal static string ValidateStage(string requestFile) { return ValidateStage(requestFile, ApplicationRoot()); }
+
+        internal static string ValidateStage(string requestFile, string appRoot)
         {
-            string full = Path.GetFullPath(requestFile ?? "");
+            LocalFileScope scope = new LocalFileScope(appRoot);
+            string full = scope.EnsurePath(requestFile);
             string folder = Path.GetDirectoryName(full);
-            string parent = Path.GetDirectoryName(folder);
-            if (String.IsNullOrEmpty(parent) || Path.GetFileName(full) != "install.json" || !String.Equals(parent.TrimEnd(Path.DirectorySeparatorChar), Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase) ||
-                !Regex.IsMatch(Path.GetFileName(folder), @"^TimeTrace-Update-[0-9a-f]{32}$") || (File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0)
+            if (Path.GetFileName(full) != "install.json" || !Regex.IsMatch(Path.GetFileName(folder), @"^[0-9a-f]{32}$") ||
+                !String.Equals(Path.GetDirectoryName(folder), Path.Combine(scope.RootPath, ".updates"), StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("更新暂存目录无效。");
+            using (scope.EnterDirectory(folder, false)) { }
             return folder;
         }
-        private static InstallRequest ReadRequest(string path)
+
+        internal static void ValidateRequestPaths(InstallRequest request, string appRoot)
         {
-            if (new FileInfo(path).Length > 16384) throw new InvalidDataException("更新请求过大。");
-            InstallRequest request = new JavaScriptSerializer().Deserialize<InstallRequest>(File.ReadAllText(path, Encoding.UTF8));
             if (request == null) throw new InvalidDataException("更新请求无效。");
-            return request;
+            LocalFileScope scope = new LocalFileScope(appRoot);
+            string target = scope.EnsurePath(request.Target);
+            string data = scope.EnsurePath(request.DataDirectory);
+            if (!String.Equals(target, Path.Combine(scope.RootPath, "TimeTrace.exe"), StringComparison.OrdinalIgnoreCase) ||
+                !String.Equals(data, Path.Combine(scope.RootPath, "Data"), StringComparison.OrdinalIgnoreCase) ||
+                request.ParentId <= 0 || request.ParentStartUtcTicks <= 0 ||
+                !HashPattern.IsMatch(request.TargetHash ?? "") || !HashPattern.IsMatch(request.SourceHash ?? ""))
+                throw new InvalidDataException("更新目标只能是程序自身的 TimeTrace.exe 和 Data 文件夹。");
+            ParseVersion(request.Version);
+            using (scope.Enter(false)) { if (!scope.FileExists(target)) throw new IOException("原程序不存在。"); }
+            using (scope.EnterDirectory(data, false)) { }
         }
-        private static void WriteRequest(string path, InstallRequest request)
+
+        private static InstallRequest ReadRequest(string path, string appRoot)
         {
-            File.WriteAllText(path, new JavaScriptSerializer().Serialize(request), new UTF8Encoding(false));
+            string folder = ValidateStage(path, appRoot);
+            LocalFileScope scope = new LocalFileScope(appRoot);
+            using (scope.EnterDirectory(folder, false))
+            using (FileStream stream = scope.OpenRead(path))
+            {
+                if (stream.Length > 16384) throw new InvalidDataException("更新请求过大。");
+                using (StreamReader reader = new StreamReader(stream, Encoding.UTF8))
+                {
+                    InstallRequest request = new JavaScriptSerializer().Deserialize<InstallRequest>(reader.ReadToEnd());
+                    if (request == null) throw new InvalidDataException("更新请求无效。");
+                    return request;
+                }
+            }
         }
+
+        private static void WriteRequest(string path, InstallRequest request, string appRoot)
+        {
+            string folder = ValidateStage(path, appRoot);
+            LocalFileScope scope = new LocalFileScope(appRoot);
+            string temporary = Path.Combine(folder, "install-" + Guid.NewGuid().ToString("N") + ".tmp");
+            using (scope.EnterDirectory(folder, false))
+            {
+                try
+                {
+                    using (FileStream stream = scope.CreateNew(temporary))
+                    {
+                        byte[] bytes = new UTF8Encoding(false).GetBytes(new JavaScriptSerializer().Serialize(request));
+                        stream.Write(bytes, 0, bytes.Length); stream.Flush(true);
+                    }
+                    scope.Publish(temporary, path);
+                }
+                finally { TryDelete(scope, temporary); }
+            }
+        }
+
         internal static string QuoteArgument(string value)
         {
-            // CommandLineToArgvW quoting, including trailing separators and embedded quotes.
             StringBuilder result = new StringBuilder("\""); int slashes = 0;
             foreach (char character in value)
             {
@@ -345,65 +517,85 @@ namespace TimeTrace
             }
             catch (Exception ex)
             {
-                MessageBox.Show("更新未完成：" + ex.Message + "\n\n原程序和 Data 文件夹已保留。请重新打开 TimeTrace 后重试。", "TimeTrace 更新", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show("更新未完成：" + ex.Message + "\n\nData 文件夹已保留。请重新打开 TimeTrace；如提示保留备份，请使用该备份恢复。", "TimeTrace 更新", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
             return true;
         }
+
         private static void RunInstaller(string requestFile)
         {
-            string folder = ValidateStage(requestFile);
-            if (!String.Equals(Path.GetFullPath(Application.ExecutablePath), Path.Combine(folder, HostFileName), StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("请从应用内启动更新。");
-            InstallRequest request = ReadRequest(requestFile);
-            if (ParseVersion(request.Version) <= CurrentVersion) throw new InvalidDataException("更新版本不高于当前版本，本次更新已取消。");
-            string target = Path.GetFullPath(request.Target ?? "");
-            if (!String.Equals(Path.GetFileName(target), "TimeTrace.exe", StringComparison.OrdinalIgnoreCase) ||
-                target.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) || request.ParentId <= 0 || request.ParentStartUtcTicks <= 0 ||
-                !HashPattern.IsMatch(request.TargetHash ?? "") || !Path.IsPathRooted(request.DataDirectory ?? "")) throw new InvalidDataException("更新目标无效。");
-            string cancel = Path.Combine(folder, "cancel");
-            using (Process parent = GetParent(request.ParentId, request.ParentStartUtcTicks, target))
+            string appRoot = ValidateHelperRequest(Application.ExecutablePath, requestFile);
+            string folder = ValidateStage(requestFile, appRoot);
+            LocalFileScope scope = new LocalFileScope(appRoot);
+            using (scope.EnterDirectory(folder, false))
+            using (FileStream pinnedHelper = scope.OpenRead(Application.ExecutablePath))
             {
-                if (parent != null)
+                InstallRequest request = ReadRequest(requestFile, appRoot);
+                ValidateRequestPaths(request, appRoot);
+                if (ParseVersion(request.Version) <= CurrentVersion) throw new InvalidDataException("更新版本不高于当前版本，本次更新已取消。");
+                string target = Path.Combine(appRoot, "TimeTrace.exe");
+                string data = Path.Combine(appRoot, "Data");
+                string cancel = Path.Combine(folder, "cancel");
+                try
                 {
-                    Stopwatch wait = Stopwatch.StartNew();
-                    while (!parent.WaitForExit(250))
+                    using (Process parent = GetParent(request.ParentId, request.ParentStartUtcTicks))
                     {
-                        if (File.Exists(cancel)) return;
-                        if (wait.Elapsed > TimeSpan.FromSeconds(90)) throw new TimeoutException("应用尚未退出，本次更新已取消。");
+                        if (parent != null)
+                        {
+                            Stopwatch wait = Stopwatch.StartNew();
+                            while (!parent.WaitForExit(250))
+                            {
+                                if (scope.FileExists(cancel)) return;
+                                if (wait.Elapsed > TimeSpan.FromSeconds(90)) throw new TimeoutException("应用尚未退出，本次更新已取消。");
+                            }
+                        }
                     }
-                }
-            }
-            if (File.Exists(cancel)) return;
-            if (!String.Equals(FileHash(target), request.TargetHash, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("原程序已发生变化，本次更新已取消。");
-            string source = Path.Combine(folder, "TimeTrace.new.exe");
-            VerifyExecutable(source, request.SourceHash, ParseVersion(request.Version));
-            SingleInstance gate = new SingleInstance();
-            try
-            {
-                if (!gate.IsPrimary) throw new InvalidOperationException("另一个 TimeTrace 已启动，本次更新已取消。");
-                if (File.Exists(cancel)) return;
-                if (!String.Equals(FileHash(target), request.TargetHash, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("原程序已发生变化，本次更新已取消。");
-                InstallAndRestart(source, target, request.SourceHash, ParseVersion(request.Version), request.DataDirectory,
-                    delegate(string executable, string directory)
+                    if (scope.FileExists(cancel)) return;
+                    string source = Path.Combine(folder, "TimeTrace.new.exe");
+                    VerifyExecutable(source, request.SourceHash, ParseVersion(request.Version));
+                    SingleInstance gate = new SingleInstance();
+                    try
                     {
-                        gate.Dispose();
-                        StartApplication(executable, directory);
-                    }, delegate { return AcquireRollbackLease(null); });
+                        if (!gate.IsPrimary) throw new InvalidOperationException("另一个 TimeTrace 已启动，本次更新已取消。");
+                        if (scope.FileExists(cancel)) return;
+                        if (!String.Equals(FileHash(target), request.TargetHash, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidDataException("原程序已发生变化，本次更新已取消。");
+                        InstallAndRestart(source, target, request.SourceHash, ParseVersion(request.Version), data,
+                            delegate(string executable, string directory) { gate.Dispose(); StartApplication(executable, directory); },
+                            delegate { return AcquireRollbackLease(null); });
+                    }
+                    finally { gate.Dispose(); }
+                }
+                finally { CreateMarker(scope, Path.Combine(folder, "complete")); }
             }
-            finally { gate.Dispose(); }
-            TryDelete(source); TryDelete(requestFile); TryDelete(cancel);
-            // The running helper is intentionally left in its isolated temp directory.
-            // Windows removes temporary files according to the user's cleanup settings.
+            CleanupCompletedUpdates();
         }
 
-        private static Process GetParent(int id, long startedUtcTicks, string expectedPath)
+        internal static string ValidateHelperRequest(string helper, string requestFile)
+        {
+            string folder = Path.GetDirectoryName(helper);
+            string updates = Path.GetDirectoryName(folder);
+            if (!String.Equals(Path.GetFileName(helper), HostFileName, StringComparison.OrdinalIgnoreCase) ||
+                Path.GetFileName(updates) != ".updates" || !Regex.IsMatch(Path.GetFileName(folder), @"^[0-9a-f]{32}$"))
+                throw new InvalidDataException("请从应用内启动更新。");
+            string appRoot = Path.GetDirectoryName(updates);
+            LocalFileScope scope = new LocalFileScope(appRoot);
+            if (!String.Equals(scope.EnsurePath(requestFile), Path.Combine(folder, "install.json"), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("更新助手不能使用其他暂存目录中的请求。");
+            ValidateStage(requestFile, appRoot);
+            using (scope.EnterDirectory(folder, false))
+                if (!scope.FileExists(scope.EnsurePath(helper))) throw new IOException("更新助手不存在。");
+            return scope.RootPath;
+        }
+
+        private static Process GetParent(int id, long startedUtcTicks)
         {
             Process process;
             try { process = Process.GetProcessById(id); }
             catch (ArgumentException) { return null; }
             try
             {
-                if (process.StartTime.ToUniversalTime().Ticks != startedUtcTicks ||
-                    !String.Equals(process.MainModule.FileName, expectedPath, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("更新来源进程不匹配。");
+                if (process.StartTime.ToUniversalTime().Ticks != startedUtcTicks) throw new InvalidDataException("更新来源进程不匹配。");
                 return process;
             }
             catch { process.Dispose(); throw; }
@@ -424,43 +616,133 @@ namespace TimeTrace
 
         internal static void InstallAndRestart(string source, string target, string hash, Version version, string dataDirectory, Action<string, string> restart, Func<IDisposable> acquireRollbackLease)
         {
-            VerifyExecutable(source, hash, version);
-            string staged = Path.Combine(Path.GetDirectoryName(target), ".TimeTrace-update-" + Guid.NewGuid().ToString("N") + ".exe");
+            string appRoot = Path.GetDirectoryName(target);
+            LocalFileScope scope = new LocalFileScope(appRoot);
+            if (!String.Equals(scope.EnsurePath(target), Path.Combine(scope.RootPath, "TimeTrace.exe"), StringComparison.OrdinalIgnoreCase) ||
+                !String.Equals(scope.EnsurePath(dataDirectory), Path.Combine(scope.RootPath, "Data"), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("更新安装路径不属于当前应用目录。");
+            string folder = ValidateStage(Path.Combine(Path.GetDirectoryName(source), "install.json"), appRoot);
+            if (!String.Equals(scope.EnsurePath(source), Path.Combine(folder, "TimeTrace.new.exe"), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("更新源文件无效。");
+            string staged = Path.Combine(appRoot, ".TimeTrace-update-" + Guid.NewGuid().ToString("N") + ".exe");
             string backup = target + ".previous-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N").Substring(0, 8);
-            bool replaced = false;
-            try
+            using (scope.EnterDirectory(folder, false))
+            using (scope.EnterDirectory(dataDirectory, false))
             {
-                File.Copy(source, staged, false);
-                VerifyExecutable(staged, hash, version);
-                File.Replace(staged, target, backup);
-                replaced = true;
-                restart(target, dataDirectory);
-            }
-            catch
-            {
-                if (replaced)
+                bool replaced = false;
+                bool keepBackup = false;
+                try
                 {
-                    // Restart releases the application mutex. Reacquire it before
-                    // rollback so a concurrent launch cannot be overwritten.
-                    try
-                    {
-                        using (IDisposable rollbackLease = acquireRollbackLease == null ? null : acquireRollbackLease())
-                            File.Replace(backup, target, null);
-                    }
-                    catch (Exception restoreError) { throw new IOException("无法自动恢复旧程序：" + restoreError.Message + "\n备份保留在：" + backup, restoreError); }
+                    VerifyExecutable(source, hash, version);
+                    CopyNew(scope, source, staged);
+                    VerifyExecutable(staged, hash, version);
+                    CopyNew(scope, target, backup);
+                    scope.Publish(staged, target);
+                    replaced = true;
+                    restart(target, dataDirectory);
                 }
-                throw;
+                catch
+                {
+                    if (replaced)
+                    {
+                        try
+                        {
+                            using (IDisposable rollbackLease = acquireRollbackLease == null ? null : acquireRollbackLease())
+                                scope.Publish(backup, target);
+                        }
+                        catch (Exception restoreError)
+                        {
+                            keepBackup = true;
+                            throw new IOException("无法自动恢复旧程序：" + restoreError.Message + "\n备份保留在：" + backup, restoreError);
+                        }
+                    }
+                    throw;
+                }
+                finally
+                {
+                    TryDelete(scope, staged);
+                    if (!keepBackup) TryDelete(scope, backup);
+                }
             }
-            finally { TryDelete(staged); }
         }
+
         private static void StartApplication(string target, string dataDirectory)
         {
-            using (Process child = Process.Start(new ProcessStartInfo(target, "--data-dir " + QuoteArgument(dataDirectory))
+            LocalFileScope scope = new LocalFileScope(Path.GetDirectoryName(target));
+            using (scope.Enter(false))
+            using (FileStream executable = scope.OpenRead(target))
+            using (Process child = Process.Start(new ProcessStartInfo(target)
             {
-                UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(target)
+                UseShellExecute = false, WorkingDirectory = scope.RootPath
             })) { if (child == null) throw new IOException("无法启动新版程序。"); }
         }
-        private static void TryDelete(string file) { try { if (File.Exists(file)) File.Delete(file); } catch { } }
-        private static void TryDeleteEmptyDirectory(string folder) { try { Directory.Delete(folder, false); } catch { } }
+
+        private static void CreateMarker(LocalFileScope scope, string path)
+        {
+            if (scope.FileExists(path)) return;
+            using (FileStream marker = scope.CreateNew(path)) { marker.Flush(true); }
+        }
+
+        // Called after the new main window is shown, and when a user manually
+        // opens update/download. Only completed app-owned stages are considered.
+        public static void CleanupCompletedUpdates()
+        {
+            try { CleanupCompletedUpdates(ApplicationRoot()); } catch { }
+        }
+
+        internal static void CleanupCompletedUpdates(string appRoot)
+        {
+            LocalFileScope scope = new LocalFileScope(appRoot);
+            string updates = Path.Combine(scope.RootPath, ".updates");
+            try
+            {
+                using (scope.EnterDirectory(updates, false))
+                foreach (string folder in Directory.GetDirectories(updates))
+                {
+                    if (!Regex.IsMatch(Path.GetFileName(folder), @"^[0-9a-f]{32}$")) continue;
+                    try
+                    {
+                        using (scope.EnterDirectory(folder, false))
+                        {
+                            if (!scope.FileExists(Path.Combine(folder, "complete"))) continue;
+                            string[] known = { "install.json", "TimeTrace.new.exe", "cancel", "complete", HostFileName };
+                            string[] entries = Directory.GetFileSystemEntries(folder);
+                            if (entries.Any(p => !known.Contains(Path.GetFileName(p)))) continue;
+                            // An active helper owns this file without delete sharing.
+                            // Do not remove its inputs while its process is still alive.
+                            string helper = Path.Combine(folder, HostFileName);
+                            if (scope.FileExists(helper)) File.Delete(helper);
+                            foreach (string entry in entries)
+                                if (scope.FileExists(entry)) File.Delete(entry);
+                        }
+                        TryDeleteStage(scope, folder);
+                    }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        private static void TryDelete(LocalFileScope scope, string file)
+        {
+            try
+            {
+                using (scope.EnterDirectory(Path.GetDirectoryName(scope.EnsurePath(file)), false))
+                    if (scope.FileExists(file)) File.Delete(file);
+            }
+            catch { }
+        }
+
+        private static void TryDeleteStage(LocalFileScope scope, string folder)
+        {
+            try
+            {
+                using (scope.EnterDirectory(Path.GetDirectoryName(scope.EnsurePath(folder)), false))
+                    Directory.Delete(folder, false);
+            }
+            catch { }
+        }
     }
 }

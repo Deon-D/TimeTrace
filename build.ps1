@@ -55,9 +55,10 @@ if ($Test) {
     $buildDirectory = Join-Path $projectRoot 'build'
     [System.IO.Directory]::CreateDirectory($buildDirectory) | Out-Null
     $suites = @(
-        @{ Name='StorageTests'; Sources=@('src\Storage.cs','tests\StorageTests.cs') },
+        @{ Name='StorageTests'; Sources=@('src\Storage.cs','src\LocalFileScope.cs','tests\StorageTests.cs') },
         @{ Name='SingleInstanceTests'; Sources=@('src\SingleInstance.cs','tests\SingleInstanceTests.cs') },
-        @{ Name='UpdateTests'; Sources=@('src\UpdateService.cs','src\SingleInstance.cs','src\AssemblyInfo.cs','tests\UpdateTests.cs') }
+        @{ Name='PrivacyTests'; Sources=@('src\Storage.cs','src\LocalFileScope.cs','src\AppPaths.cs','tests\PrivacyTests.cs') },
+        @{ Name='UpdateTests'; Sources=@('src\UpdateService.cs','src\SingleInstance.cs','src\LocalFileScope.cs','src\AssemblyInfo.cs','tests\UpdateTests.cs') }
     )
     $failures = New-Object 'System.Collections.Generic.List[string]'
     foreach ($suite in $suites) {
