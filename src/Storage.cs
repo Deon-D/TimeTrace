@@ -24,6 +24,7 @@ namespace TimeTrace
         public List<string> Tags;
         public DateTime StartUtc;
         public DateTime EndUtc;
+        public TaskActivityLink TaskLink;
     }
 
     public class RunningRecord
@@ -32,6 +33,19 @@ namespace TimeTrace
         public string EventName;
         public List<string> Tags;
         public DateTime StartUtc;
+        public TaskActivityLink TaskLink;
+    }
+
+    // IDs provide identity; names and numbers preserve the activity as recorded,
+    // even if the source project or task is later renamed or deleted.
+    public class TaskActivityLink
+    {
+        public string ProjectId;
+        public string TaskId;
+        public string ProjectName;
+        public string TaskTitle;
+        public int ProjectNumber;
+        public int TaskNumber;
     }
 
     public enum TaskPriority { Low = 0, Normal = 1, High = 2 }
@@ -268,8 +282,8 @@ namespace TimeTrace
             foreach (ActivityEvent activity in data.Events)
             {
                 if (activity == null || String.IsNullOrWhiteSpace(activity.Id) ||
-                    String.IsNullOrWhiteSpace(activity.Name) || activity.Name.Length > 80 || !eventIds.Add(activity.Id))
-                    throw new InvalidDataException("事件数据无效；事件名称应为 1 到 80 个字符。");
+                    String.IsNullOrWhiteSpace(activity.Name) || activity.Name.Length > 160 || !eventIds.Add(activity.Id))
+                    throw new InvalidDataException("事件数据无效；事件名称应为 1 到 160 个字符。");
             }
             var recordIds = new HashSet<string>(StringComparer.Ordinal);
             foreach (TimeRecord record in data.Records)
@@ -282,6 +296,7 @@ namespace TimeTrace
                 if (record.StartUtc == DateTime.MinValue || record.EndUtc < record.StartUtc)
                     throw new InvalidDataException("记录的结束时间不能早于开始时间。");
                 ValidateTagList(record.Tags, true);
+                ValidateTaskActivityLink(record.TaskLink);
             }
             ValidateTagList(data.KnownTags, false);
             // Version 1 files created before preset tags existed remain readable.
@@ -307,8 +322,54 @@ namespace TimeTrace
                     throw new InvalidDataException("进行中的记录数据不完整。");
                 running.StartUtc = Utc(running.StartUtc);
                 ValidateTagList(running.Tags, true);
+                ValidateTaskActivityLink(running.TaskLink);
             }
             ValidateProjects(data.Projects, data.NextProjectNumber);
+        }
+
+        private static void ValidateTaskActivityLink(TaskActivityLink link)
+        {
+            if (link == null) return;
+            if (!IsValidTaskText(link.ProjectId, 128) || !IsValidTaskText(link.ProjectName, 80) || link.ProjectNumber < 1)
+                throw new InvalidDataException("活动关联的项目快照无效。");
+            if (link.TaskId == null)
+            {
+                if (link.TaskNumber != 0 || !String.IsNullOrEmpty(link.TaskTitle))
+                    throw new InvalidDataException("项目活动不能包含不完整的子任务快照。");
+            }
+            else if (!IsValidTaskText(link.TaskId, 128) || !IsValidTaskText(link.TaskTitle, 160) || link.TaskNumber < 1)
+                throw new InvalidDataException("活动关联的子任务快照无效。");
+            // Do not require these IDs to exist in Projects: historical records
+            // and active timers remain usable after deleting their source task.
+        }
+
+        public TaskActivityLink GetTaskActivityLink(string projectId, string taskId)
+        {
+            TaskProject project = FindProject(projectId);
+            ProjectTask task = taskId == null ? null : FindTask(project, taskId);
+            return new TaskActivityLink
+            {
+                ProjectId = project.Id, ProjectName = project.Name, ProjectNumber = project.Number,
+                TaskId = task == null ? null : task.Id, TaskTitle = task == null ? null : task.Title,
+                TaskNumber = task == null ? 0 : task.Number
+            };
+        }
+
+        public static TaskActivityLink CopyTaskActivityLink(TaskActivityLink link)
+        {
+            return link == null ? null : new TaskActivityLink
+            {
+                ProjectId = link.ProjectId, ProjectName = link.ProjectName, ProjectNumber = link.ProjectNumber,
+                TaskId = link.TaskId, TaskTitle = link.TaskTitle, TaskNumber = link.TaskNumber
+            };
+        }
+
+        public static string TaskActivityLabel(TaskActivityLink link)
+        {
+            if (link == null) return String.Empty;
+            string number = link.ProjectNumber.ToString(CultureInfo.InvariantCulture);
+            string project = number + " " + link.ProjectName;
+            return link.TaskId == null ? project : project + " / " + number + "." + link.TaskNumber.ToString(CultureInfo.InvariantCulture) + " " + link.TaskTitle;
         }
 
         private static void ValidateProjects(List<TaskProject> projects, int nextProjectNumber)
@@ -487,7 +548,23 @@ namespace TimeTrace
             BeginRecord(activity, name, tags, nowUtc, isNew);
         }
 
+        public void StartTaskActivity(string projectId, string taskId, List<string> tags, DateTime nowUtc)
+        {
+            if (Data.Running != null) throw new InvalidOperationException("已有正在进行的记录，请先结束当前记录。");
+            TaskActivityLink link = GetTaskActivityLink(projectId, taskId);
+            string name = link.TaskId == null ? link.ProjectName : link.TaskTitle;
+            ActivityEvent activity = Data.Events.FirstOrDefault(e => !e.Archived && String.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase));
+            bool isNew = activity == null;
+            if (isNew) activity = new ActivityEvent { Id = Guid.NewGuid().ToString("N"), Name = name };
+            BeginRecord(activity, name, tags, nowUtc, isNew, link);
+        }
+
         private void BeginRecord(ActivityEvent activity, string eventName, List<string> tags, DateTime nowUtc, bool addActivity)
+        {
+            BeginRecord(activity, eventName, tags, nowUtc, addActivity, null);
+        }
+
+        private void BeginRecord(ActivityEvent activity, string eventName, List<string> tags, DateTime nowUtc, bool addActivity, TaskActivityLink taskLink)
         {
             var normalizedTags = ParseTags(tags == null ? "" : String.Join(" ", tags));
             DateTime start = Utc(nowUtc);
@@ -499,7 +576,8 @@ namespace TimeTrace
                 EventId = activity.Id,
                 EventName = eventName,
                 Tags = normalizedTags,
-                StartUtc = start
+                StartUtc = start,
+                TaskLink = CopyTaskActivityLink(taskLink)
             };
             foreach (string tag in normalizedTags)
                 if (!Data.KnownTags.Contains(tag, StringComparer.OrdinalIgnoreCase)) Data.KnownTags.Add(tag);
@@ -759,7 +837,8 @@ namespace TimeTrace
                 EventName = running.EventName,
                 Tags = new List<string>(running.Tags),
                 StartUtc = running.StartUtc,
-                EndUtc = end
+                EndUtc = end,
+                TaskLink = CopyTaskActivityLink(running.TaskLink)
             };
             Data.Records.Add(record);
             Data.Running = null;
@@ -812,16 +891,21 @@ namespace TimeTrace
                 throw new ArgumentException("不能覆盖数据文件，请选择 CSV 文件名。");
             using (var writer = new StreamWriter(fullPath, false, new UTF8Encoding(true)))
             {
-                writer.WriteLine("事件,标签,开始时间（本地）,结束时间（本地）,时长（秒）,时长（时:分:秒）");
+                writer.WriteLine("事件,标签,开始时间（本地）,结束时间（本地）,时长（秒）,时长（时:分:秒）,项目ID,项目编号,项目,子任务ID,子任务编号,子任务");
                 foreach (TimeRecord record in Data.Records.OrderBy(r => r.StartUtc))
                 {
                     TimeSpan duration = Utc(record.EndUtc) - Utc(record.StartUtc);
                     string durationText = ((long)duration.TotalHours).ToString(CultureInfo.InvariantCulture) + ":" + duration.Minutes.ToString("00") + ":" + duration.Seconds.ToString("00");
+                    TaskActivityLink link = record.TaskLink;
                     writer.WriteLine(String.Join(",", new[] {
                         Csv(record.EventName), Csv(String.Join("; ", record.Tags)),
                         Csv(Utc(record.StartUtc).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss zzz", CultureInfo.InvariantCulture)),
                         Csv(Utc(record.EndUtc).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss zzz", CultureInfo.InvariantCulture)),
-                        duration.TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture), Csv(durationText)
+                        duration.TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture), Csv(durationText),
+                        Csv(link == null ? null : link.ProjectId), Csv(link == null ? null : link.ProjectNumber.ToString(CultureInfo.InvariantCulture)),
+                        Csv(link == null ? null : link.ProjectName), Csv(link == null ? null : link.TaskId),
+                        Csv(link == null || link.TaskId == null ? null : link.ProjectNumber.ToString(CultureInfo.InvariantCulture) + "." + link.TaskNumber.ToString(CultureInfo.InvariantCulture)),
+                        Csv(link == null ? null : link.TaskTitle)
                     }));
                 }
             }

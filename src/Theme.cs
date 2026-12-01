@@ -218,23 +218,26 @@ namespace TimeTrace
         public RecordView(TimeRecord record, DateTime day, bool running)
         {
             Record = record; Day = day; Running = running; DoubleBuffered = true; Height = 88; Cursor = running ? Cursors.Default : Cursors.Hand;
-            AccessibleName = record.EventName + (running ? "，正在记录" : "，双击编辑"); TabStop = !running;
+            AccessibleName = record.EventName + (record.TaskLink == null ? "" : "，" + DataStore.TaskActivityLabel(record.TaskLink)) + (running ? "，正在记录" : "，双击编辑"); TabStop = !running;
         }
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e); Graphics g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
             // The owner scales row height for DPI. Point-sized fonts are already
             // scaled by Windows, so only scale the drawing geometry here.
-            float scale = Height / 88f;
+            bool linked = Record.TaskLink != null;
+            float scale = Height / (linked ? 112f : 88f);
             Func<int, int> px = value => (int)Math.Round(value * scale);
             using (Brush b = new SolidBrush(Running ? Theme.Pale : Theme.Surface)) g.FillRectangle(b, ClientRectangle);
             using (Pen p = new Pen(Theme.Border, Math.Max(1f, scale))) g.DrawLine(p, px(20), Height - px(1), Width - px(20), Height - px(1));
             using (Font f = Theme.Font(11, true)) TextRenderer.DrawText(g, Record.EventName, f, new Rectangle(px(20), px(14), Math.Max(px(50), Width - px(200)), px(28)), Theme.Ink, TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            if (linked) using (Font f = Theme.Font(9, false)) TextRenderer.DrawText(g, DataStore.TaskActivityLabel(Record.TaskLink), f, new Rectangle(px(20), px(43), Math.Max(1, Width - px(40)), px(23)), Theme.Accent, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             string time = Record.StartUtc.ToLocalTime().ToString("HH:mm") + " — " + (Running ? "进行中" : Record.EndUtc.ToLocalTime().ToString("HH:mm"));
             if (Record.StartUtc.ToLocalTime().Date != Record.EndUtc.ToLocalTime().Date) time += " · 跨日";
-            using (Font f = Theme.Font(9, false)) TextRenderer.DrawText(g, time, f, new Rectangle(px(20), px(51), px(174), px(23)), Theme.Muted, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            int detailsTop = linked ? 75 : 51;
+            using (Font f = Theme.Font(9, false)) TextRenderer.DrawText(g, time, f, new Rectangle(px(20), px(detailsTop), px(174), px(23)), Theme.Muted, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             string tagText = Record.Tags == null || Record.Tags.Count == 0 ? "" : String.Join("  ·  ", Record.Tags);
-            using (Font f = Theme.Font(9, false)) TextRenderer.DrawText(g, tagText, f, new Rectangle(px(202), px(51), Math.Max(1, Width - px(222)), px(23)), Theme.Muted, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            using (Font f = Theme.Font(9, false)) TextRenderer.DrawText(g, tagText, f, new Rectangle(px(202), px(detailsTop), Math.Max(1, Width - px(222)), px(23)), Theme.Muted, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             using (Font f = new Font("Segoe UI", 13, FontStyle.Regular)) TextRenderer.DrawText(g, Theme.Duration(DataStore.DurationOnDay(Record, Day)), f, new Rectangle(Width - px(166), px(14), px(146), px(28)), Running ? Theme.Accent : Theme.Ink, TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
             if (Focused) ControlPaint.DrawFocusRectangle(g, new Rectangle(px(2), px(2), Math.Max(1, Width - px(4)), Math.Max(1, Height - px(4))));
         }

@@ -28,6 +28,11 @@ namespace TimeTrace
         private readonly ContextMenuStrip menu = new ContextMenuStrip();
         private readonly ActionButton menuButton = new ActionButton(false);
         private readonly ActionButton manageTags = new ActionButton(false);
+        private readonly ActionButton selectTaskActivity = new ActionButton(false);
+        private readonly ActionButton clearTaskActivity = new ActionButton(false);
+        private readonly Label taskActivity = Theme.Label("自由活动 · 直接输入名称", 9, Theme.Muted, false);
+        private TaskActivityLink selectedTaskLink;
+        private string freeActivityDraft = "";
         private readonly ActionButton nextDay = new ActionButton(false);
         private readonly Label brand = Theme.Label("TimeTrace", 18, Theme.Ink, true);
         private readonly Label backgroundTimer = Theme.Label("", 9, Theme.Accent, false);
@@ -126,20 +131,34 @@ namespace TimeTrace
             TableLayoutPanel composerColumns = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = Padding.Empty };
             composerColumns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 66)); composerColumns.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 28)); composerColumns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34));
             composerColumns.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            TableLayoutPanel form = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Margin = Padding.Empty };
+            TableLayoutPanel form = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Margin = Padding.Empty };
             form.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            foreach (int height in new int[] { 28, 48, 40 }) form.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+            foreach (int height in new int[] { 28, 48, 24, 32 }) form.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
             form.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            form.Controls.Add(Theme.Label("活动", 10, Theme.Ink, false), 0, 0);
+            TableLayoutPanel activityHeading = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
+            activityHeading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); activityHeading.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 164));
+            activityHeading.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            activityHeading.Controls.Add(Theme.Label("活动", 10, Theme.Ink, false), 0, 0);
+            selectTaskActivity.Text = "选择项目 / 子任务"; selectTaskActivity.Ghost = true; selectTaskActivity.Font = Theme.Font(9, false);
+            selectTaskActivity.Dock = DockStyle.Fill; selectTaskActivity.Margin = Padding.Empty; selectTaskActivity.AccessibleName = "选择 TaskTrace 项目或子任务作为活动";
+            selectTaskActivity.Click += ChooseTaskActivity; activityHeading.Controls.Add(selectTaskActivity, 1, 0); form.Controls.Add(activityHeading, 0, 0);
             input.Dock = DockStyle.Fill; input.Margin = Padding.Empty; form.Controls.Add(input, 0, 1);
             input.Editor.TextChanged += delegate { if (store.Data.Running == null && !busy) { status.Text = "准备开始"; status.ForeColor = Theme.Muted; hints.SetToolTip(status, status.Text); } };
-            TableLayoutPanel tagHeading = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = new Padding(0, 8, 0, 0) };
+            TableLayoutPanel association = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
+            association.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); association.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 72));
+            association.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            taskActivity.AutoEllipsis = true; taskActivity.AccessibleName = "活动关联的项目或子任务"; association.Controls.Add(taskActivity, 0, 0);
+            clearTaskActivity.Text = "取消关联"; clearTaskActivity.Ghost = true; clearTaskActivity.Font = Theme.Font(9, false);
+            clearTaskActivity.Dock = DockStyle.Fill; clearTaskActivity.Margin = Padding.Empty; clearTaskActivity.AccessibleName = "取消活动与任务的关联";
+            clearTaskActivity.Visible = false; clearTaskActivity.Click += delegate { ApplyActivityLink(null); };
+            association.Controls.Add(clearTaskActivity, 1, 0); form.Controls.Add(association, 0, 2);
+            TableLayoutPanel tagHeading = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = Padding.Empty };
             tagHeading.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             tagHeading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); tagHeading.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 64));
             tagHeading.Controls.Add(Theme.Label("标签", 9, Theme.Muted, false), 0, 0);
             manageTags.Text = "管理"; manageTags.Ghost = true; manageTags.Dock = DockStyle.Fill; manageTags.Margin = Padding.Empty; manageTags.AccessibleName = "管理预设标签";
-            manageTags.Click += ManageTags; tagHeading.Controls.Add(manageTags, 1, 0); form.Controls.Add(tagHeading, 0, 2);
-            tagChoices.Dock = DockStyle.Fill; tagChoices.AutoScroll = true; tagChoices.WrapContents = true; tagChoices.Margin = Padding.Empty; tagChoices.Padding = new Padding(0, 4, 0, 0); tagChoices.BackColor = Theme.Surface; form.Controls.Add(tagChoices, 0, 3);
+            manageTags.Click += ManageTags; tagHeading.Controls.Add(manageTags, 1, 0); form.Controls.Add(tagHeading, 0, 3);
+            tagChoices.Dock = DockStyle.Fill; tagChoices.AutoScroll = true; tagChoices.WrapContents = true; tagChoices.Margin = Padding.Empty; tagChoices.Padding = new Padding(0, 4, 0, 0); tagChoices.BackColor = Theme.Surface; form.Controls.Add(tagChoices, 0, 4);
             TableLayoutPanel timer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Margin = new Padding(0, 8, 0, 0) };
             timer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             foreach (int height in new int[] { 58, 26, 14, 46 }) timer.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
@@ -183,7 +202,44 @@ namespace TimeTrace
             timeNavigation.Selected = !tasks; taskNavigation.Selected = tasks;
             timeNavigation.Invalidate(); taskNavigation.Invalidate();
             if (tasks) { if (IsHandleCreated) taskPage.RefreshView(); }
-            else if (IsHandleCreated) { RefreshRecords(); if (store.Data.Running == null) input.Editor.Focus(); }
+            else if (IsHandleCreated) { RefreshActivityLink(); RefreshRecords(); if (store.Data.Running == null) input.Editor.Focus(); }
+        }
+        private void ChooseTaskActivity(object sender, EventArgs args)
+        {
+            if (store.Data.Running != null || busy) return;
+            using (TaskActivityDialog dialog = new TaskActivityDialog(store, selectedTaskLink))
+                if (dialog.ShowDialog(this) == DialogResult.OK) ApplyActivityLink(dialog.SelectedLink);
+        }
+        private void ApplyActivityLink(TaskActivityLink link)
+        {
+            if (store.Data.Running != null) return;
+            if (selectedTaskLink == null && link != null) freeActivityDraft = input.Editor.Text;
+            bool wasLinked = selectedTaskLink != null;
+            selectedTaskLink = DataStore.CopyTaskActivityLink(link);
+            if (selectedTaskLink == null && wasLinked) input.Editor.Text = freeActivityDraft;
+            RefreshActivityLink();
+        }
+        private void RefreshActivityLink()
+        {
+            bool active = store.Data.Running != null;
+            if (active) selectedTaskLink = DataStore.CopyTaskActivityLink(store.Data.Running.TaskLink);
+            bool missing = false;
+            if (!active && selectedTaskLink != null)
+            {
+                try { selectedTaskLink = store.GetTaskActivityLink(selectedTaskLink.ProjectId, selectedTaskLink.TaskId); }
+                catch (ArgumentException) { missing = true; }
+            }
+            input.Editor.ReadOnly = active || selectedTaskLink != null;
+            input.Editor.MaxLength = selectedTaskLink == null ? 80 : 160;
+            if (!active && selectedTaskLink != null)
+                input.Editor.Text = String.IsNullOrEmpty(selectedTaskLink.TaskId) ? selectedTaskLink.ProjectName : selectedTaskLink.TaskTitle;
+            taskActivity.Text = selectedTaskLink == null ? "自由活动 · 直接输入名称" : DataStore.TaskActivityLabel(selectedTaskLink) + (missing ? " · 已删除，请重新选择" : "");
+            taskActivity.ForeColor = missing ? Theme.Danger : selectedTaskLink == null ? Theme.Muted : Theme.Accent;
+            hints.SetToolTip(taskActivity, taskActivity.Text);
+            hints.SetToolTip(input.Editor, selectedTaskLink == null ? "直接输入活动名称，也可选择项目或子任务" : input.Editor.Text);
+            selectTaskActivity.Enabled = !active;
+            clearTaskActivity.Visible = selectedTaskLink != null;
+            clearTaskActivity.Enabled = !active;
         }
         private void BuildMenu()
         {
@@ -246,7 +302,7 @@ namespace TimeTrace
         private void RefreshSuggestions()
         {
             AutoCompleteStringCollection values = new AutoCompleteStringCollection();
-            values.AddRange(store.Data.Records.OrderByDescending(r => r.EndUtc).Select(r => r.EventName).Distinct(StringComparer.OrdinalIgnoreCase).Take(100).ToArray());
+            values.AddRange(store.Data.Records.Where(r => r.TaskLink == null).OrderByDescending(r => r.EndUtc).Select(r => r.EventName).Distinct(StringComparer.OrdinalIgnoreCase).Take(100).ToArray());
             input.Editor.AutoCompleteMode = AutoCompleteMode.Suggest; input.Editor.AutoCompleteSource = AutoCompleteSource.CustomSource; input.Editor.AutoCompleteCustomSource = values;
         }
         private void RefreshTags()
@@ -275,8 +331,9 @@ namespace TimeTrace
         private void SyncRunning()
         {
             bool active = store.Data.Running != null;
-            input.Editor.ReadOnly = active; manageTags.Enabled = !active;
+            manageTags.Enabled = !active;
             if (active) { input.Editor.Text = store.Data.Running.EventName; selectedTags.Clear(); foreach (string tag in store.Data.Running.Tags) selectedTags.Add(tag); }
+            RefreshActivityLink();
             toggle.Text = active ? "结束并保存" : "开始记录";
             status.Text = active ? "● 正在记录" : "准备开始"; status.ForeColor = active ? Theme.Accent : Theme.Muted; hints.SetToolTip(status, status.Text); UpdateClock();
         }
@@ -287,7 +344,9 @@ namespace TimeTrace
             busy = true;
             try
             {
-                store.StartActivity(input.Editor.Text, selectedTags.ToList(), DateTime.UtcNow); selectedDay = DateTime.Today;
+                if (selectedTaskLink == null) store.StartActivity(input.Editor.Text, selectedTags.ToList(), DateTime.UtcNow);
+                else store.StartTaskActivity(selectedTaskLink.ProjectId, selectedTaskLink.TaskId, selectedTags.ToList(), DateTime.UtcNow);
+                selectedDay = DateTime.Today;
                 SyncRunning(); RefreshTags(); RefreshRecords();
             }
             catch (Exception ex) { status.Text = ex.Message; status.ForeColor = Theme.Danger; hints.SetToolTip(status, ex.Message); input.Editor.Focus(); }
@@ -299,7 +358,7 @@ namespace TimeTrace
             busy = true;
             try
             {
-                TimeRecord saved = store.Stop(DateTime.UtcNow); input.Editor.Clear(); footer.Text = "已保存 · " + Theme.ShortDuration(saved.EndUtc - saved.StartUtc);
+                TimeRecord saved = store.Stop(DateTime.UtcNow); selectedTaskLink = null; freeActivityDraft = ""; input.Editor.Clear(); footer.Text = "已保存 · " + Theme.ShortDuration(saved.EndUtc - saved.StartUtc);
                 RefreshSuggestions(); SyncRunning(); RefreshTags(); RefreshRecords(); input.Editor.Focus();
             }
             catch (Exception ex) { ShowError(ex); }
@@ -320,7 +379,7 @@ namespace TimeTrace
         }
         private TimeRecord RunningAsRecord()
         {
-            RunningRecord r = store.Data.Running; return r == null ? null : new TimeRecord { Id = "running", EventId = r.EventId, EventName = r.EventName, Tags = r.Tags, StartUtc = r.StartUtc, EndUtc = DateTime.UtcNow };
+            RunningRecord r = store.Data.Running; return r == null ? null : new TimeRecord { Id = "running", EventId = r.EventId, EventName = r.EventName, TaskLink = DataStore.CopyTaskActivityLink(r.TaskLink), Tags = r.Tags, StartUtc = r.StartUtc, EndUtc = DateTime.UtcNow };
         }
         private bool OnDay(TimeRecord record) { return record.StartUtc.ToLocalTime().Date == selectedDay || DataStore.DurationOnDay(record, selectedDay) > TimeSpan.Zero; }
         private void RefreshRecords()
@@ -337,7 +396,8 @@ namespace TimeTrace
         }
         private void AddRow(TimeRecord record, bool running)
         {
-            RecordView row = new RecordView(record, selectedDay, running) { Margin = Padding.Empty, Height = (int)(88 * CurrentAutoScaleDimensions.Width / 96F) };
+            RecordView row = new RecordView(record, selectedDay, running) { Margin = Padding.Empty, Height = (int)((record.TaskLink == null ? 88 : 112) * CurrentAutoScaleDimensions.Width / 96F) };
+            hints.SetToolTip(row, record.EventName + (record.TaskLink == null ? "" : "\n" + DataStore.TaskActivityLabel(record.TaskLink)));
             if (!running) row.DoubleClick += delegate { EditRecord(record); }; records.Controls.Add(row);
         }
         private void ResizeRows() { foreach (Control row in records.Controls) row.Width = Math.Max(80, records.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - 2); }

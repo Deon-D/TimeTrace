@@ -494,6 +494,160 @@ internal static class StorageTests
         CheckInvalidTaskFile(root, "invalid-history-date", delegate(AppData data) { data.Projects[0].Tasks[0].ProgressUpdates.Add(new TaskProgressUpdate { Id = "date", Note = "", CreatedUtc = DateTime.MinValue }); });
     }
 
+    private static void CheckTaskActivities(string root, DateTime now)
+    {
+        string directory = Path.Combine(root, "task-activities");
+        var store = new DataStore(directory);
+        TaskProject project = store.AddProject("同名项目", now);
+        TaskProject other = store.AddProject("同名项目", now);
+        ProjectTask task = store.AddTask(project.Id, "同名任务", now);
+        ProjectTask otherTask = store.AddTask(other.Id, "同名任务", now);
+        ProjectTask longTask = store.AddTask(project.Id, new string('字', 160), now);
+        TaskActivityLink selection = store.GetTaskActivityLink(project.Id, task.Id);
+        Check(selection.ProjectId == project.Id && selection.TaskId == task.Id && selection.ProjectNumber == 1 && selection.TaskNumber == 1, "task selection preserves IDs and stable numbers");
+        Check(DataStore.TaskActivityLabel(selection) == "1 同名项目 / 1.1 同名任务", "task activity label includes parent and child numbers");
+        Check(DataStore.TaskActivityLabel(store.GetTaskActivityLink(project.Id, null)) == "1 同名项目", "project selection label has one level");
+        Check(DataStore.TaskActivityLabel(null) == "" && DataStore.CopyTaskActivityLink(null) == null, "free activity has no link label or snapshot");
+        TaskActivityLink copy = DataStore.CopyTaskActivityLink(selection);
+        copy.TaskTitle = "独立副本";
+        Check(selection.TaskTitle == "同名任务", "copied link is independent");
+        selection.ProjectName = "只修改选择快照";
+        Check(project.Name == "同名项目", "selection snapshot cannot rename source project");
+        Throws(delegate { store.GetTaskActivityLink(project.Id, otherTask.Id); }, "task must belong to selected project");
+        Throws(delegate { store.StartTaskActivity("missing", null, null, now); }, "cannot start missing project");
+        Throws(delegate { store.StartTaskActivity(project.Id, "missing", null, now); }, "cannot start missing task");
+        Throws(delegate { store.StartTaskActivity(project.Id, otherTask.Id, null, now); }, "cannot start cross-project task");
+        Check(store.Data.Running == null && store.Data.Records.Count == 0, "invalid task selections cannot start records");
+
+        store.StartTaskActivity(project.Id, null, new List<string> { "工作" }, now);
+        Check(store.Data.Running.EventName == project.Name && store.Data.Running.TaskLink.ProjectId == project.Id && store.Data.Running.TaskLink.TaskId == null, "project activity uses project name and persists project-only link");
+        TimeRecord projectRecord = store.Stop(now.AddMinutes(1));
+        store.StartTaskActivity(project.Id, task.Id, new List<string> { "学习", "学习" }, now.AddMinutes(2));
+        RunningRecord running = store.Data.Running;
+        Check(running.EventName == task.Title && running.TaskLink.ProjectId == project.Id && running.TaskLink.TaskId == task.Id && running.Tags.SequenceEqual(new[] { "学习" }), "task activity uses task title and normalized tags");
+        Throws(delegate { store.StartTaskActivity(other.Id, otherTask.Id, null, now); }, "linked activity respects running timer lock");
+        TimeRecord first = store.Stop(now.AddMinutes(3));
+        Check(!Object.ReferenceEquals(first.TaskLink, running.TaskLink) && first.TaskLink.TaskId == running.TaskLink.TaskId, "stopping copies link instead of sharing mutable running snapshot");
+        running.TaskLink.TaskTitle = "过期运行对象";
+        Check(first.TaskLink.TaskTitle == task.Title, "stopped record cannot be changed through old running link");
+        store.StartTaskActivity(other.Id, otherTask.Id, null, now.AddMinutes(4));
+        TimeRecord second = store.Stop(now.AddMinutes(5));
+        Check(first.EventName == second.EventName && first.TaskLink.TaskId != second.TaskLink.TaskId && first.TaskLink.ProjectId != second.TaskLink.ProjectId, "same-name tasks in separate projects remain distinguishable");
+        Check(!task.IsCompleted && task.ProgressPercent == 0 && task.ProgressUpdates.Count == 0 && !otherTask.IsCompleted, "time recording does not alter task progress or completion");
+
+        store.StartTaskActivity(project.Id, longTask.Id, null, now.AddMinutes(6));
+        Check(store.Data.Running.EventName.Length == 160 && store.Data.Running.TaskLink.TaskTitle.Length == 160, "linked task keeps complete 160-character title");
+        store = new DataStore(directory);
+        Check(store.Data.Running.TaskLink.TaskId == longTask.Id && store.Data.Running.EventName.Length == 160 && store.Data.Running.StartUtc == now.AddMinutes(6), "linked active timer survives process restart");
+        Check(store.Data.Records.Single(r => r.Id == first.Id).TaskLink.TaskId == task.Id && store.Data.Records.Single(r => r.Id == second.Id).TaskLink.TaskId == otherTask.Id, "same-name historical links survive restart");
+        store.RenameProject(project.Id, "项目改名");
+        store.RenameTask(project.Id, longTask.Id, "任务改名");
+        Check(store.Data.Running.TaskLink.ProjectName == "同名项目" && store.Data.Running.TaskLink.TaskTitle.Length == 160 && store.Data.Running.EventName.Length == 160, "renaming source preserves running activity name and link snapshot");
+        Check(store.Data.Records.Single(r => r.Id == projectRecord.Id).TaskLink.ProjectName == "同名项目", "renaming source preserves historical project snapshot");
+        TaskActivityLink refreshed = store.GetTaskActivityLink(project.Id, longTask.Id);
+        Check(refreshed.ProjectName == "项目改名" && refreshed.TaskTitle == "任务改名" && refreshed.TaskId == longTask.Id, "new selections resolve current names while keeping identities");
+        store.DeleteTask(project.Id, longTask.Id);
+        store = new DataStore(directory);
+        Check(store.Data.Running.TaskLink.TaskId == longTask.Id, "deleted source task does not invalidate persisted running timer");
+        TimeRecord deletedTaskRecord = store.Stop(now.AddMinutes(7));
+        Check(deletedTaskRecord.TaskLink.TaskTitle.Length == 160, "timer can stop after source task was deleted");
+        Throws(delegate { store.StartTaskActivity(project.Id, longTask.Id, null, now.AddMinutes(8)); }, "deleted task cannot start a new activity");
+        store.StartTaskActivity(project.Id, task.Id, null, now.AddMinutes(8));
+        store.DeleteProject(project.Id);
+        store = new DataStore(directory);
+        Check(store.Data.Running.TaskLink.ProjectId == project.Id && store.Data.Records.Single(r => r.Id == first.Id).TaskLink.TaskId == task.Id, "deleting project preserves active and historical child links");
+        store.Stop(now.AddMinutes(9));
+        store.StartActivity("同名任务", null, now.AddMinutes(10));
+        Check(store.Data.Running.TaskLink == null, "typing a task name does not implicitly link a free activity");
+        store.Stop(now.AddMinutes(11));
+        Throws(delegate { store.StartActivity(new string('字', 81), null, now.AddMinutes(12)); }, "free activity name remains limited to 80 characters");
+        Throws(delegate { store.Start(otherTask.Id, null, now); }, "task IDs cannot be mistaken for activity-event IDs");
+        string longEventId = store.Data.Events.Single(e => e.Name.Length == 160).Id;
+        store.Start(longEventId, null, now.AddMinutes(12));
+        Check(store.Data.Running.EventName.Length == 160 && store.Data.Running.TaskLink == null, "legacy event-ID API can still record a stored long activity without inventing a task link");
+        store.Stop(now.AddMinutes(13));
+    }
+
+    private static void CheckTaskActivityTransactionsAndCsv(string root, DateTime now)
+    {
+        var store = new DataStore(Path.Combine(root, "task-activity-transactions"));
+        TaskProject project = store.AddProject("=SUM(1,2)", now);
+        ProjectTask task = store.AddTask(project.Id, "@任务\"引用", now);
+        CheckWriteFailure(store, delegate { store.StartTaskActivity(project.Id, task.Id, new List<string> { "新标签" }, now); }, "linked start failure rolls back event, tags and running link");
+        store.StartTaskActivity(project.Id, task.Id, null, now);
+        CheckWriteFailure(store, delegate { store.Stop(now.AddMinutes(1)); }, "linked stop failure preserves running snapshot");
+        TimeRecord record = store.Stop(now.AddMinutes(1));
+        TaskActivityLink original = record.TaskLink;
+        CheckWriteFailure(store, delegate
+        {
+            record.TaskLink = store.GetTaskActivityLink(project.Id, null);
+            try { store.Save(); } catch { record.TaskLink = original; throw; }
+        }, "record relink save failure restores original snapshot");
+        record.TaskLink = store.GetTaskActivityLink(project.Id, null);
+        store.Save();
+        Check(new DataStore(Path.GetDirectoryName(store.FilePath)).Data.Records[0].TaskLink.TaskId == null, "historical record can be reassigned from task to project");
+        record.TaskLink = null;
+        store.Save();
+        Check(new DataStore(Path.GetDirectoryName(store.FilePath)).Data.Records[0].TaskLink == null, "historical record can be unlinked");
+        record.TaskLink = original;
+        store.Save();
+        store.StartTaskActivity(project.Id, null, null, now.AddMinutes(2));
+        store.Stop(now.AddMinutes(3));
+        store.StartActivity("自由活动", null, now.AddMinutes(4));
+        store.Stop(now.AddMinutes(5));
+        string csvPath = Path.Combine(root, "task-activity-export.csv");
+        store.ExportCsv(csvPath);
+        string[] lines = File.ReadAllLines(csvPath, Encoding.UTF8);
+        Check(lines[0] == "事件,标签,开始时间（本地）,结束时间（本地）,时长（秒）,时长（时:分:秒）,项目ID,项目编号,项目,子任务ID,子任务编号,子任务", "CSV retains original columns and appends linkage columns");
+        Check(lines[1].Contains("\"'" + project.Name + "\"") && lines[1].Contains("\"'@任务\"\"引用\""), "CSV linkage names escape formulas and quotes");
+        Check(lines[1].Contains(CsvTestCell(project.Id)) && lines[1].Contains(CsvTestCell(task.Id)) && lines[1].Contains("\"1.1\""), "CSV includes stable project and task identity and hierarchical number");
+        Check(lines[2].EndsWith(",\"\",\"\",\"\""), "project-only CSV leaves child columns empty");
+        Check(lines[3].EndsWith(",\"\",\"\",\"\",\"\",\"\",\"\""), "free activity CSV leaves all linkage columns empty");
+    }
+
+    private static string CsvTestCell(string value) { return "\"" + value + "\""; }
+
+    private static void CheckLegacyTaskActivities(string root, DateTime now)
+    {
+        string directory = Path.Combine(root, "legacy-task-activities");
+        var store = new DataStore(directory);
+        store.StartActivity("旧历史记录", null, now);
+        store.Stop(now.AddMinutes(1));
+        store.StartActivity("旧计时", null, now.AddMinutes(2));
+        var serializer = new JavaScriptSerializer();
+        var raw = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(store.FilePath, Encoding.UTF8));
+        ((Dictionary<string, object>)raw["Running"]).Remove("TaskLink");
+        foreach (object item in (System.Collections.IEnumerable)raw["Records"])
+            ((Dictionary<string, object>)item).Remove("TaskLink");
+        File.WriteAllText(store.FilePath, serializer.Serialize(raw), new UTF8Encoding(false));
+        var migrated = new DataStore(directory);
+        Check(migrated.Data.Running.TaskLink == null && migrated.Data.Records[0].TaskLink == null && migrated.Data.Running.EventName == "旧计时", "old JSON with no linkage fields keeps unlinked running and historical records");
+        migrated.Stop(now.AddMinutes(3));
+        Check(new DataStore(directory).Data.Records.All(r => r.TaskLink == null), "migrated free activities remain usable and persist without links");
+
+        foreach (string bad in new[] { "project-id", "project-name", "project-number", "task-id", "task-title", "task-number", "orphan-title" })
+        {
+            string invalidDirectory = Path.Combine(root, "invalid-link-" + bad);
+            var invalid = new DataStore(invalidDirectory);
+            TaskProject project = invalid.AddProject("项目", now);
+            ProjectTask task = invalid.AddTask(project.Id, "子任务", now);
+            invalid.StartTaskActivity(project.Id, task.Id, null, now);
+            TaskActivityLink link = invalid.Data.Running.TaskLink;
+            if (bad == "project-id") link.ProjectId = "";
+            else if (bad == "project-name") link.ProjectName = new string('x', 81);
+            else if (bad == "project-number") link.ProjectNumber = 0;
+            else if (bad == "task-id") link.TaskId = "";
+            else if (bad == "task-title") link.TaskTitle = "bad\nname";
+            else if (bad == "task-number") link.TaskNumber = 0;
+            else { link.TaskId = null; link.TaskNumber = 0; }
+            string damaged = serializer.Serialize(invalid.Data);
+            File.WriteAllText(invalid.FilePath, damaged, new UTF8Encoding(false));
+            File.WriteAllText(invalid.FilePath + ".bak", damaged, new UTF8Encoding(false));
+            Throws(delegate { new DataStore(invalidDirectory); }, "malformed running task linkage rejected: " + bad);
+            Check(File.ReadAllText(invalid.FilePath, Encoding.UTF8) == damaged, "malformed linkage preserves source file: " + bad);
+        }
+    }
+
     public static int Main(string[] args)
     {
         try
@@ -646,6 +800,9 @@ internal static class StorageTests
             CheckTaskOrdering(root, start);
             CheckPlanningAndWindowSettings(root, start);
             CheckTaskProgress(root, start);
+            CheckTaskActivities(root, start);
+            CheckTaskActivityTransactionsAndCsv(root, start);
+            CheckLegacyTaskActivities(root, start);
             Console.WriteLine("PASS: " + checks + " storage checks. Test data: " + root);
             return 0;
         }

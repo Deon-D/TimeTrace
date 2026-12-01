@@ -199,15 +199,20 @@ namespace TimeTrace
         private readonly CheckedListBox tags = new CheckedListBox();
         private readonly DateTimePicker start = new DateTimePicker();
         private readonly DateTimePicker end = new DateTimePicker();
+        private readonly Label taskLinkText = Theme.Label("", 9, Theme.Muted, false);
+        private readonly ToolTip taskHints = new ToolTip();
+        private TaskActivityLink workingLink;
+        private bool linkChanged;
 
         public RecordDialog(DataStore dataStore, TimeRecord timeRecord)
         {
             SuspendLayout();
             store = dataStore;
             record = timeRecord;
+            workingLink = DataStore.CopyTaskActivityLink(record.TaskLink);
             Text = "编辑时间记录";
             Theme.StyleDialog(this);
-            ClientSize = new Size(560, 650);
+            ClientSize = new Size(600, 730);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
@@ -215,9 +220,9 @@ namespace TimeTrace
             AutoScaleMode = AutoScaleMode.Dpi;
             AutoScaleDimensions = new SizeF(96F, 96F);
 
-            TableLayoutPanel root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(24), ColumnCount = 1, RowCount = 12, AutoScroll = true };
+            TableLayoutPanel root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(24), ColumnCount = 1, RowCount = 14, AutoScroll = true };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            foreach (int height in new[] { 36, 32, 26, 46, 28 })
+            foreach (int height in new[] { 36, 32, 26, 46, 40, 36, 28 })
                 root.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             foreach (int height in new[] { 26, 42, 26, 42, 42, 44 })
@@ -229,14 +234,29 @@ namespace TimeTrace
             activity.Dock = DockStyle.Fill;
             activity.BorderStyle = BorderStyle.None;
             activity.AccessibleName = "修改活动名称";
-            activity.MaxLength = 80;
+            activity.MaxLength = workingLink == null ? 80 : 160;
+            activity.ReadOnly = workingLink != null;
             activity.Text = record.EventName;
             activity.Margin = Padding.Empty;
             Card activityFrame = new Card { Dock = DockStyle.Fill, Padding = new Padding(12, 9, 12, 7), Margin = new Padding(0, 0, 0, 6) };
             activityFrame.Controls.Add(activity);
             root.Controls.Add(activityFrame, 0, 3);
 
-            root.Controls.Add(Theme.Label("标签 · 可多选", 10, Theme.Ink, false), 0, 4);
+            TableLayoutPanel linkActions = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
+            linkActions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            linkActions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 184));
+            linkActions.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            linkActions.Controls.Add(Theme.Label("关联任务", 10, Theme.Ink, false), 0, 0);
+            ActionButton pickTask = new ActionButton(false) { Text = "选择项目 / 子任务", Ghost = true, Dock = DockStyle.Fill, Margin = Padding.Empty, AccessibleName = "选择时间记录的项目或子任务" };
+            pickTask.Click += ChooseTaskActivity;
+            linkActions.Controls.Add(pickTask, 1, 0);
+            root.Controls.Add(linkActions, 0, 4);
+            taskLinkText.AutoEllipsis = true;
+            taskLinkText.AccessibleName = "时间记录的项目任务关联";
+            root.Controls.Add(taskLinkText, 0, 5);
+            ShowTaskActivity();
+
+            root.Controls.Add(Theme.Label("标签 · 可多选", 10, Theme.Ink, false), 0, 6);
             tags.Dock = DockStyle.Fill;
             tags.BackColor = Theme.Surface;
             tags.ForeColor = Theme.Ink;
@@ -252,17 +272,17 @@ namespace TimeTrace
                 tags.Items.Add(tag, record.Tags.Contains(tag, StringComparer.OrdinalIgnoreCase));
             Card tagsFrame = new Card { Dock = DockStyle.Fill, Padding = new Padding(10), Margin = new Padding(0, 0, 0, 12) };
             tagsFrame.Controls.Add(tags);
-            root.Controls.Add(tagsFrame, 0, 5);
+            root.Controls.Add(tagsFrame, 0, 7);
 
-            root.Controls.Add(Theme.Label("开始时间", 10, Theme.Ink, false), 0, 6);
+            root.Controls.Add(Theme.Label("开始时间", 10, Theme.Ink, false), 0, 8);
             SetupPicker(start, record.StartUtc);
             start.AccessibleName = "开始时间";
-            root.Controls.Add(start, 0, 7);
-            root.Controls.Add(Theme.Label("结束时间", 10, Theme.Ink, false), 0, 8);
+            root.Controls.Add(start, 0, 9);
+            root.Controls.Add(Theme.Label("结束时间", 10, Theme.Ink, false), 0, 10);
             SetupPicker(end, record.EndUtc);
             end.AccessibleName = "结束时间";
-            root.Controls.Add(end, 0, 9);
-            root.Controls.Add(Theme.Label("已有标签会保留；修改起止时间时，请避开其他记录。", 9, Theme.Muted, false), 0, 10);
+            root.Controls.Add(end, 0, 11);
+            root.Controls.Add(Theme.Label("修改起止时间时，请避开其他记录。", 9, Theme.Muted, false), 0, 12);
 
             TableLayoutPanel actions = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, Margin = Padding.Empty };
             actions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 108));
@@ -279,16 +299,40 @@ namespace TimeTrace
             actions.Controls.Add(delete, 0, 0);
             actions.Controls.Add(cancel, 2, 0);
             actions.Controls.Add(save, 3, 0);
-            root.Controls.Add(actions, 0, 11);
+            root.Controls.Add(actions, 0, 13);
             Controls.Add(root);
             Shown += delegate
             {
                 float scale = CurrentAutoScaleDimensions.Width / 96F;
-                root.AutoScrollMinSize = new Size(0, (int)Math.Round(540 * scale));
+                root.AutoScrollMinSize = new Size(0, (int)Math.Round(640 * scale));
                 tags.ColumnWidth = (int)Math.Round(226 * scale);
                 activity.Focus(); activity.SelectAll();
             };
             ResumeLayout(true);
+        }
+
+        private void ChooseTaskActivity(object sender, EventArgs args)
+        {
+            using (TaskActivityDialog dialog = new TaskActivityDialog(store, workingLink))
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                workingLink = DataStore.CopyTaskActivityLink(dialog.SelectedLink);
+                linkChanged = true;
+                // Set MaxLength before the full task title. On unlink, keep the
+                // full text visible and validate the free-activity limit on save.
+                activity.MaxLength = workingLink == null ? 80 : 160;
+                if (workingLink != null) activity.Text = String.IsNullOrEmpty(workingLink.TaskId) ? workingLink.ProjectName : workingLink.TaskTitle;
+                ShowTaskActivity();
+                if (workingLink == null) { activity.Focus(); activity.SelectAll(); }
+            }
+        }
+
+        private void ShowTaskActivity()
+        {
+            activity.ReadOnly = workingLink != null;
+            taskLinkText.Text = workingLink == null ? "自由活动 · 直接输入名称" : DataStore.TaskActivityLabel(workingLink);
+            taskHints.SetToolTip(taskLinkText, taskLinkText.Text);
+            taskHints.SetToolTip(activity, workingLink == null ? "自由活动名称最多 80 个字符。" : activity.Text);
         }
 
         private static void SetupPicker(DateTimePicker picker, DateTime utc)
@@ -305,9 +349,16 @@ namespace TimeTrace
         {
             try
             {
-                string activityName = activity.Text.Trim();
-                if (activityName.Length == 0 || activityName.Length > 80 || activityName.Any(Char.IsControl))
-                    throw new ArgumentException("请输入 1 到 80 个字符的活动名称，不能包含换行或控制字符。");
+                TaskActivityLink savedLink = DataStore.CopyTaskActivityLink(workingLink);
+                string activityName = !linkChanged && savedLink != null ? record.EventName : activity.Text.Trim();
+                if (linkChanged && savedLink != null)
+                {
+                    savedLink = store.GetTaskActivityLink(savedLink.ProjectId, savedLink.TaskId);
+                    activityName = String.IsNullOrEmpty(savedLink.TaskId) ? savedLink.ProjectName : savedLink.TaskTitle;
+                }
+                int maximum = savedLink == null ? 80 : 160;
+                if (activityName.Length == 0 || activityName.Length > maximum || activityName.Any(Char.IsControl))
+                    throw new ArgumentException("请输入 1 到 " + maximum + " 个字符的活动名称，不能包含换行或控制字符。");
                 DateTime begin = start.Value.ToUniversalTime(), finish = end.Value.ToUniversalTime();
                 if (finish < begin) throw new InvalidOperationException("结束时间不能早于开始时间。");
                 if (finish > DateTime.UtcNow.AddSeconds(1)) throw new InvalidOperationException("结束时间不能在未来。");
@@ -329,7 +380,7 @@ namespace TimeTrace
                     selectedEvent = new ActivityEvent { Id = Guid.NewGuid().ToString("N"), Name = activityName };
                     updatedEvents.Add(selectedEvent);
                 }
-                TimeRecord updated = new TimeRecord { Id = record.Id, EventId = selectedEvent.Id, EventName = activityName, Tags = selectedTags, StartUtc = begin, EndUtc = finish };
+                TimeRecord updated = new TimeRecord { Id = record.Id, EventId = selectedEvent.Id, EventName = activityName, Tags = selectedTags, StartUtc = begin, EndUtc = finish, TaskLink = savedLink };
                 store.Data.Events = updatedEvents;
                 store.Data.KnownTags = previousKnownTags.Concat(selectedTags).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 store.Data.Records[index] = updated;
@@ -359,6 +410,12 @@ namespace TimeTrace
                 store.Data.Records.Insert(index, record);
                 MessageBox.Show(this, ex.Message, "无法删除记录", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) taskHints.Dispose();
+            base.Dispose(disposing);
         }
     }
 }
