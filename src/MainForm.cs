@@ -193,6 +193,8 @@ namespace TimeTrace
                 try { Process.Start("explorer.exe", "\"" + Path.GetDirectoryName(store.FilePath) + "\""); } catch (Exception ex) { ShowError(ex); }
             });
             menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("检查更新…", null, CheckForUpdates);
+            menu.Items.Add(new ToolStripSeparator());
             ToolStripMenuItem alwaysOnTop = new ToolStripMenuItem("窗口置顶") { Checked = store.Data.AlwaysOnTop, AccessibleName = "窗口置顶" };
             alwaysOnTop.Click += delegate
             {
@@ -214,6 +216,32 @@ namespace TimeTrace
             trayMode.CheckedChanged += delegate { lifetime.CloseToTray = trayMode.Checked; }; menu.Items.Add(trayMode);
             ToolStripMenuItem quit = new ToolStripMenuItem("退出应用"); quit.Click += delegate { lifetime.ExitApplication(); }; menu.Items.Add(quit);
             menu.Opening += delegate { alwaysOnTop.Checked = store.Data.AlwaysOnTop; trayMode.Checked = lifetime.CloseToTray; quit.Text = store.Data.Running == null ? "退出应用" : "结束记录并退出"; };
+        }
+        private void CheckForUpdates(object sender, EventArgs args)
+        {
+            PreparedUpdate prepared;
+            using (UpdateDialog dialog = new UpdateDialog())
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                prepared = dialog.PreparedUpdate;
+            }
+            if (prepared == null) return;
+            try
+            {
+                if (store.Data.Running != null)
+                {
+                    StopRecording();
+                    if (store.Data.Running != null) { UpdateService.CancelInstall(prepared); return; }
+                }
+                UpdateService.LaunchInstaller(prepared, Path.GetDirectoryName(store.FilePath));
+                lifetime.ExitApplication();
+                if (!IsDisposed) UpdateService.CancelInstall(prepared);
+            }
+            catch (Exception ex)
+            {
+                UpdateService.CancelInstall(prepared);
+                if (!IsDisposed) ShowError(ex);
+            }
         }
         private void RefreshSuggestions()
         {

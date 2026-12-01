@@ -1,18 +1,24 @@
-# TimeTrace 时间记录与任务管理 · v1.7
+# TimeTrace 时间记录与任务管理 · v1.8
 
 一个轻量的 Windows 桌面时间记录与任务管理应用。在 TimeTrace 页面自由记录活动时间，在 TaskTrace 页面管理项目和子任务。单个 EXE 即可运行，数据保存在本机。
 
 ## 启动
 
-解压项目根目录的 `TimeTrace-Windows-v1.7.zip`，双击解压后的 `TimeTrace.exe`。本次本机新版位于 `dist\v1.7\TimeTrace.exe`。
+从公开仓库的 [Releases 页面](https://github.com/Deon-D/TimeTrace/releases/latest) 下载 `TimeTrace-Windows-v1.8.zip`，解压后双击 `TimeTrace.exe`。项目根目录也提供该便携包；本次本机新版位于 `dist\v1.8\TimeTrace.exe`。
 
 沿用已有数据时，请从菜单退出旧版并备份 `Data`，再用新版 EXE 替换原程序，保留原有 `Data` 文件夹。直接在新目录启动会使用该目录自己的 `Data`。
 
-目标环境为 Windows 10 / 11，使用系统 .NET Framework 4.x。无需安装器、Python、Node.js 或 .NET SDK，无需联网或登录账号。
+目标环境为 Windows 10 / 11，使用系统 .NET Framework 4.x。无需安装器、Python、Node.js 或 .NET SDK，也不需要登录账号。日常记录完全离线；只有主动检查、下载更新时需要联网。
 
 窗口顶部可切换 **TimeTrace** 和 **TaskTrace** 两个主页面；切换到 TaskTrace 时，TimeTrace 中已经开始的计时继续运行。本版没有新增运行依赖。
 
-v1.7 采用选定的 B「暖灰纸感」界面：米白底色、鼠尾草绿按钮和暖灰边框。项目以分组卡片显示，子任务缩进排列；两个页面、编辑弹窗、进展历史和菜单统一了字号、间距与控件样式。窗口支持调整大小和最大化。
+v1.8 采用选定的 B「暖灰纸感」界面：米白底色、鼠尾草绿按钮和暖灰边框。项目以分组卡片显示，子任务缩进排列；两个页面、编辑弹窗、进展历史和菜单统一了字号、间距与控件样式。窗口支持调整大小和最大化。
+
+## 单实例运行
+
+同一 Windows 用户、同一登录会话中只运行一个 TimeTrace。重复双击会恢复已有窗口，包括已最小化或收起到托盘的窗口，不会启动第二份应用。即使 EXE 位于不同文件夹，或使用了不同的 `--data-dir` 参数，也共用这一限制；重复启动不会切换已运行应用的数据目录。不同 Windows 用户或登录会话分别管理自己的实例。
+
+首次从旧版升级前，请先在旧版托盘右键菜单中选择“退出”或“结束记录并退出”。点击 X 只会收起窗口，不能代替退出。
 
 ## 日常使用
 
@@ -62,13 +68,25 @@ v1.7 采用选定的 B「暖灰纸感」界面：米白底色、鼠尾草绿按�
 ## 数据、升级与备份
 
 - 数据保存在 `TimeTrace.exe` 旁的 `Data\timetrace.json` 中，不依赖云端服务。`Projects` 字段保存项目及子任务、稳定编号、优先级和计划完成日期；v1.5 增加子任务进度百分比及进展历史，窗口置顶设置也保存在同一文件中。
-- v1.7 保留原有 `DueUtc` 存储格式，旧截止时间按其本地日期显示和判断超期，其中的时分不再影响超期判断；不会批量改写旧时间戳。进展历史的更新时间保持不变。
-- v1.7 可读取旧版数据：缺少进度字段的旧子任务已完成则进度设为 `100%`，否则设为 `0%`，进展历史初始为空。旧数据缺少计划完成日期或置顶设置时，分别默认为无计划完成日期、不置顶；读取 v1.2 数据时仍会补充分配编号，将缺少的优先级设为“中”。升级前从菜单明确退出旧版、备份完整的 `Data` 文件夹，再替换程序；只需保留原有 `Data` 文件夹即可继续使用已有记录。
+- v1.8 保留原有 `DueUtc` 存储格式，旧截止时间按其本地日期显示和判断超期，其中的时分不再影响超期判断；不会批量改写旧时间戳。进展历史的更新时间保持不变。
+- v1.8 可读取旧版数据：缺少进度字段的旧子任务已完成则进度设为 `100%`，否则设为 `0%`，进展历史初始为空。旧数据缺少计划完成日期或置顶设置时，分别默认为无计划完成日期、不置顶；读取 v1.2 数据时仍会补充分配编号，将缺少的优先级设为“中”。升级前从菜单明确退出旧版、备份完整的 `Data` 文件夹，再替换程序；只需保留原有 `Data` 文件夹即可继续使用已有记录。
 - 升级后不要再用 v1.4 或更早版本写入这份数据：旧版保存时可能丢失进度百分比、进展历史或其他新增字段。需要回退时，请使用升级前的备份。
 - 搬迁应用时，将 `TimeTrace.exe` 和 `Data` 文件夹一起复制。
 - 备份前从菜单选择退出，不要仅点击 X。随后复制完整的 `Data` 文件夹；覆盖恢复前保留当前文件夹的副本。
 - CSV 用于查看和分析已完成的时间记录，不包含 TaskTrace 项目、子任务或恢复应用所需的完整状态；完整备份请复制 `Data` 文件夹。
 - 建议放在有写入权限的位置，例如用户文件夹，避免放在 `Program Files` 等受保护目录。
+
+## 检查和安装更新
+
+v1.8 新增手动更新入口。右上角“··· → 检查更新”会连接公开的 [Deon-D/TimeTrace](https://github.com/Deon-D/TimeTrace) 仓库，检查最新正式 Release；不使用草稿或预发布版本，也不会降级。打开应用时不会自动联网检查。
+
+1. 打开“检查更新”，查看当前版本、可用版本及更新说明。未发现新版时可稍后“重新检查”，也可打开 [发布页面](https://github.com/Deon-D/TimeTrace/releases/latest)。
+2. 点击“下载更新”。应用下载新 EXE 和 `SHA256SUMS.txt`，核对 SHA-256、产品名称及文件版本；校验失败时不安装。
+3. 下载并校验通过后，点击“重启并更新”才会安装。正在计时的活动会先结束并保存；保存失败时不会退出或安装。更新保留原数据目录及全部 `Data` 内容。
+
+安装前会在原程序旁保留 `TimeTrace.exe.previous-…` 旧 EXE 备份，再替换程序并重启。如果 Windows 拒绝启动新版，会尝试恢复旧 EXE；若另一个实例已启动或恢复失败，则保留备份并提示其路径。这不包含新版启动后任意崩溃的自动回滚。更新期间请等待重启完成。
+
+使用应用内更新时，请保持程序文件名为 `TimeTrace.exe`，并放在当前用户有写入权限的目录。取消或关闭更新窗口不会安装已下载的版本。首次由 v1.7 或更早版本升级至 v1.8，需要从发布页面手动下载：退出旧版、备份 `Data`，替换原目录的 `TimeTrace.exe` 并保留 `Data`；之后可使用应用内更新。
 
 ## 从源代码构建
 
@@ -80,27 +98,42 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 
 脚本使用系统 .NET Framework 的 C# 编译器，不需要下载 NuGet 依赖。构建完成后双击 `dist\TimeTrace.exe`。重新构建前请从菜单退出正在运行的应用；构建不会覆盖或删除已有的 `dist\Data`。
 
-旧版仍在运行时，可以输出到独立目录：
+需要将构建产物放在独立目录并执行测试时：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Test -OutputDirectory 'dist\v1.7'
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Test -OutputDirectory 'dist\v1.8'
 ```
 
 也可以在资源管理器中右键 `build.ps1`，选择“使用 PowerShell 运行”。Windows 默认不会通过双击执行 `.ps1` 脚本。
 
-同时运行存储测试：
+使用默认输出目录并运行全部三套测试：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Test
 ```
 
-测试使用 `build` 下独立的临时数据目录，不修改实际记录。测试数据保留在该目录中，便于检查。
+`-Test` 依次运行以下三套测试；任一套失败会使构建命令失败：
+
+- `StorageTests`：存储、计时状态、标签、项目任务及日期计算。
+- `SingleInstanceTests`：跨进程互斥、恢复窗口通知、正常退出与异常退出后的锁释放。
+- `UpdateTests`：版本与 Release 解析、下载地址限制、SHA-256 和 EXE 版本校验、替换与启动失败回滚，以及保留用户数据。
+
+测试使用 `build` 下独立的临时目录及测试进程，不修改实际记录，也不依赖在线 Release。测试数据保留在该目录中，便于检查。运行应用构建产物前，仍需退出已运行的 TimeTrace。
+
+[Windows CI](https://github.com/Deon-D/TimeTrace/actions/workflows/verify.yml) 在推送到 `main`、提交 Pull Request 时执行相同的构建与三套测试，也可在 Actions 的“Verify Windows build”中选择“Run workflow”手动运行。配置位于 `.github/workflows/verify.yml`，使用 GitHub Windows runner，命令为 `./build.ps1 -Test -OutputDirectory 'dist\ci'`。
 
 ## 本次验证
 
-v1.7 主程序编译成功，已使用独立样例数据启动。首轮实际查看了任务分组、进展弹窗、多行历史和菜单；发现并修正了时间记录页卡片过高的问题，修正后的主窗口辅助功能树已包含两条历史记录。
+v1.8 主程序编译成功。本机执行综合测试时被 Windows 应用控制策略拦截，未能在本机完成三套测试。测试未修改实际使用的数据，也未修改系统安全设置。
 
-后续桌面锁屏，未完成修正后的时间页截图、窄窗口及其余编辑弹窗的实际点击复核。本次未改变存储逻辑，未重复执行此前被 Windows 应用控制策略拦截的完整存储测试。测试未修改实际使用的数据，未修改系统安全设置。
+完整套件通过仓库的 [Verify Windows build 工作流](https://github.com/Deon-D/TimeTrace/actions/workflows/verify.yml) 执行，结果见本次发布提交对应的 Actions 记录；编译成功不代表单实例和更新流程已完成运行验证。
+
+## 发布维护
+
+1. 递增 `src/AssemblyInfo.cs` 的 `AssemblyVersion`、`AssemblyFileVersion` 及 `src/app.manifest` 的 `assemblyIdentity version`，三者保持一致。正式 Release 标签使用对应的 `v主版本.次版本[.修订版]`，例如文件版本 `1.8.0.0` 对应 `v1.8`；文件版本必须与标签规范化后的版本一致。
+2. 执行构建和三套测试，并确认 Windows CI 通过。更新说明中的版本、验证结果和包名须与实际产物一致。
+3. 用同一份构建的 `TimeTrace.exe` 和 `使用说明.txt` 制作便携 ZIP，不包含 `Data`、测试数据或本机配置。计算最终 EXE 的 SHA-256，生成 UTF-8 的 `SHA256SUMS.txt`；至少包含一行 `<64 位十六进制哈希>  TimeTrace.exe`，文件名必须完全一致。可同时写入便携 ZIP 的哈希。
+4. 在 [仓库 Releases](https://github.com/Deon-D/TimeTrace/releases) 创建对应标签的草稿，上传三个附件：`TimeTrace.exe`、`SHA256SUMS.txt`、`TimeTrace-Windows-v版本.zip`。确认附件完整、版本和哈希正确后发布为正式 Release，并设为最新版本。应用内更新需要前两个独立附件，仅上传 ZIP 不足以更新。
 
 ## 设计与项目文件
 
@@ -108,9 +141,11 @@ v1.7 主程序编译成功，已使用独立样例数据启动。首轮实际查
 
 - `src`：C# 桌面应用源码与 Windows manifest。
 - `tests\StorageTests.cs`：存储、计时状态、标签、任务及时间计算等检查。
+- `tests\SingleInstanceTests.cs`、`tests\UpdateTests.cs`：单实例与更新检查。
 - `build.ps1`：构建与测试入口。
-- `dist\TimeTrace.exe`：默认开发构建产物；本次新版位于 `dist\v1.7\TimeTrace.exe`。
+- `.github\workflows\verify.yml`：Windows CI 构建与测试。
+- `dist\TimeTrace.exe`：默认开发构建产物；本次新版位于 `dist\v1.8\TimeTrace.exe`。
 - `dist\使用说明.txt`：随便携版交付的使用说明。
-- `TimeTrace-Windows-v1.7.zip`：便携版发布包。
+- `TimeTrace-Windows-v1.8.zip`：便携版发布包。
 
 本版聚焦本地个人记录，尚未提供跨设备同步。

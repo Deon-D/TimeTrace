@@ -54,32 +54,37 @@ Write-Host ('Built: ' + $executable)
 if ($Test) {
     $buildDirectory = Join-Path $projectRoot 'build'
     [System.IO.Directory]::CreateDirectory($buildDirectory) | Out-Null
-    $testExecutable = Join-Path $buildDirectory 'StorageTests.exe'
-    $testSources = @(
-        (Join-Path $sourceDirectory 'Storage.cs'),
-        (Join-Path $projectRoot 'tests\StorageTests.cs')
+    $suites = @(
+        @{ Name='StorageTests'; Sources=@('src\Storage.cs','tests\StorageTests.cs') },
+        @{ Name='SingleInstanceTests'; Sources=@('src\SingleInstance.cs','tests\SingleInstanceTests.cs') },
+        @{ Name='UpdateTests'; Sources=@('src\UpdateService.cs','src\SingleInstance.cs','src\AssemblyInfo.cs','tests\UpdateTests.cs') }
     )
-    foreach ($testSource in $testSources) {
-        if (-not (Test-Path -LiteralPath $testSource)) {
-            throw ('Test source not found: ' + $testSource)
+    $failures = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($suite in $suites) {
+        $testExecutable = Join-Path $buildDirectory ($suite.Name + '.exe')
+        $testSources = @($suite.Sources | ForEach-Object { Join-Path $projectRoot $_ })
+        foreach ($testSource in $testSources) {
+            if (-not (Test-Path -LiteralPath $testSource)) { throw ('Test source not found: ' + $testSource) }
+        }
+        $testArguments = $commonArguments + @('/target:exe', ('/out:' + $testExecutable))
+        Write-Host ('Building ' + $suite.Name + '...')
+        & $compiler @testArguments @testSources
+        if ($LASTEXITCODE -ne 0) { throw ($suite.Name + ' compilation failed with exit code ' + $LASTEXITCODE + '.') }
+
+        # Each suite uses an isolated directory and never touches application Data.
+        $testDataDirectory = Join-Path $buildDirectory ('test-data-' + [Guid]::NewGuid().ToString('N'))
+        [System.IO.Directory]::CreateDirectory($testDataDirectory) | Out-Null
+        Write-Host ('Running ' + $suite.Name + ' in: ' + $testDataDirectory)
+        try {
+            & $testExecutable $testDataDirectory
+            if ($LASTEXITCODE -ne 0) { throw ('Exit code ' + $LASTEXITCODE) }
+        } catch {
+            $failures.Add($suite.Name + ': ' + $_.Exception.Message)
+            Write-Warning ($suite.Name + ' did not pass. Its test data is preserved in ' + $testDataDirectory)
         }
     }
-    $testArguments = $commonArguments + @('/target:exe', ('/out:' + $testExecutable))
-    Write-Host 'Building storage tests...'
-    & $compiler @testArguments @testSources
-    if ($LASTEXITCODE -ne 0) {
-        throw ('Test compilation failed with exit code ' + $LASTEXITCODE + '.')
-    }
-
-    # Tests use their own directory and never touch the application's Data folder.
-    $testDataDirectory = Join-Path $buildDirectory ('test-data-' + [Guid]::NewGuid().ToString('N'))
-    [System.IO.Directory]::CreateDirectory($testDataDirectory) | Out-Null
-    Write-Host ('Running tests in: ' + $testDataDirectory)
-    & $testExecutable $testDataDirectory
-    if ($LASTEXITCODE -ne 0) {
-        throw ('Storage tests failed with exit code ' + $LASTEXITCODE + '. Test data is preserved in ' + $testDataDirectory)
-    }
-    Write-Host 'Storage tests passed.'
+    if ($failures.Count -gt 0) { throw ($failures -join [Environment]::NewLine) }
+    Write-Host 'All test suites passed.'
 }
 
 Write-Host ('Done. Open ' + $executable + ' to start the application. Existing Data files are preserved.')
