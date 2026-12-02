@@ -1,10 +1,10 @@
-# TimeTrace 时间记录与任务管理 · v1.13
+# TimeTrace 时间记录与任务管理 · v1.14
 
 一个轻量的 Windows 桌面应用，记录与任务管理均在本地离线完成。在 TimeTrace 页面记录活动时间，在 TaskTrace 页面管理项目和子任务。单个 EXE 即可运行，业务数据仅在程序旁的 `Data` 文件夹内读写。
 
 ## 启动
 
-在浏览器中从公开仓库的 [Releases 页面](https://github.com/Deon-D/TimeTrace/releases/latest) 手动下载 `TimeTrace-Windows-v1.13.zip`，解压后双击 `TimeTrace.exe`。项目根目录也提供该便携包；本机最新程序位于 `dist\TimeTrace.exe`，本次发布产物位于 `dist\v1.13\TimeTrace.exe`。
+在浏览器中从公开仓库的 [Releases 页面](https://github.com/Deon-D/TimeTrace/releases/latest) 手动下载 `TimeTrace-Windows-v1.14.zip`，解压后双击 `TimeTrace.exe`。项目根目录也提供该便携包；本机最新程序位于 `dist\TimeTrace.exe`，本次发布产物位于 `dist\v1.14\TimeTrace.exe`。
 
 沿用已有数据时，请从菜单退出旧版并备份 `Data`，再用新版 EXE 替换原程序，保留原有 `Data` 文件夹。直接在新目录启动会使用该目录自己的 `Data`。
 
@@ -12,7 +12,7 @@
 
 窗口顶部可切换 **TimeTrace** 和 **TaskTrace** 两个主页面；切换到 TaskTrace 时，TimeTrace 中已经开始的计时继续运行。本版没有新增运行依赖。
 
-v1.13 延续选定的 B「暖灰纸感」界面：米白底色、鼠尾草绿按钮和暖灰边框。TaskTrace 保留紧凑行高与留白，项目以分组卡片显示，子任务缩进排列；名称、计划完成日期和最新进展在同一行展示。窗口支持调整大小和最大化。
+v1.14 延续选定的 B「暖灰纸感」界面：米白底色、鼠尾草绿按钮和暖灰边框。TaskTrace 保留紧凑行高与留白，项目以分组卡片显示，子任务缩进排列；名称、计划完成日期和最新进展在同一行展示。窗口支持调整大小和最大化。
 
 ## 单实例运行
 
@@ -40,6 +40,19 @@ v1.13 延续选定的 B「暖灰纸感」界面：米白底色、鼠尾草绿按
 5. 双击历史记录，可以修改活动名称、标签及起止时间，或删除记录。右上角“···”菜单可将全部已完成记录导出为 CSV，文件固定保存在 `Data\Exports`。
 
 标签区域的“管理”或“··· → 管理预设标签”可添加、移除常用标签，最多保留 24 个预设标签；修改后点击“保存标签”。移除预设不会删除历史记录中的标签。请先结束当前计时，再管理预设标签。
+
+## 手动番茄钟
+
+在 TimeTrace 页面计时区点击“开启番茄钟”，或使用“··· → 开启番茄钟（40 / 10 分钟）”。默认关闭，普通“开始记录”不会自动开启番茄钟。
+
+- 尚未记录时，先填写活动名称或选择项目／子任务，再点击“开启番茄钟”，会同时开始当前活动；活动开始失败时不会开启提醒。
+- 已有活动正在记录时，从手动开启的这一刻开始完整的 **40 分钟专注**，不追溯之前的活动时长。到时弹出小提示，进入 **10 分钟休息**；休息结束再提示，并自动开始下一轮 40 分钟，持续循环。
+- 番茄钟只负责提醒，**休息期间活动继续计时**，不会暂停、切分记录或改变任务进度。点击“关闭番茄钟”可随时停止提醒，活动仍继续记录。
+- 当前活动结束并保存后，番茄钟自动关闭；新活动和重新启动应用都默认关闭，需要再次手动开启。结束活动保存失败时，原活动与番茄钟继续运行。
+- 切换到 TaskTrace、最小化或收起到托盘后仍会提醒。小提示出现在屏幕工作区右下角，不抢输入焦点，约 **9 秒**后自动关闭，也可点击 × 关闭。
+- 电脑休眠或界面长时间阻塞后恢复时，只推进一个阶段并提示一次；从实际提醒时刻开始完整的下一阶段，不连续补弹已错过的多轮提示。
+
+番茄钟完全在本机运行，不联网、不上传、不新增运行依赖，也不会创建系统后台任务。完全退出应用后停止提醒。
 
 ## 将活动关联到项目或子任务
 
@@ -110,7 +123,7 @@ v1.13 延续选定的 B「暖灰纸感」界面：米白底色、鼠尾草绿按
 ## 数据、升级与备份
 
 - 数据保存在 `TimeTrace.exe` 旁的 `Data\timetrace.json` 中，不依赖云端服务。`Projects` 保存项目及子任务、稳定编号、优先级、日期、进度与进展历史；窗口置顶设置也保存在同一文件中。
-- v1.13 增加任务重复类型、当前周期日期与归档周期历史。未设置重复的任务保持一次性，已有记录不会自动改为每日或每周任务。
+- 重复任务保存重复类型、当前周期日期与归档周期历史。未设置重复的任务保持一次性，已有记录不会自动改为每日或每周任务。
 - 时间记录的 `TaskLink` 活动关联快照保持独立；项目和任务改名、删除或切换周期不会改写已有时间记录。
 - 升级前从菜单明确退出应用并备份完整 `Data`，再替换 EXE，保留原 `Data` 文件夹继续使用。
 - 搬迁应用时，将 `TimeTrace.exe` 和 `Data` 文件夹一起复制。
@@ -148,7 +161,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 需要将构建产物放在独立目录并执行测试时：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Test -OutputDirectory 'dist\v1.13'
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Test -OutputDirectory 'dist\v1.14'
 ```
 
 也可以在资源管理器中右键 `build.ps1`，选择“使用 PowerShell 运行”。Windows 默认不会通过双击执行 `.ps1` 脚本。
@@ -167,6 +180,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Test
 - `UpdateTests`：手动更新的请求范围、发布版本解析、下载校验、安装恢复和临时文件清理检查。
 - `TaskTraceViewTests`：新增子任务及展开、收起项目时的局部更新、排序、统计、筛选和滚动位置检查。
 - `RecurringTaskTests`：每日／每周凌晨 03:00 周期边界、历史归档、长期空档、跨期保存保护与失败回滚检查。
+- `PomodoroTests`：40／10 分钟状态切换、手动开关、循环、长时间间隔及单调时钟检查。
+- `PomodoroNoticeTests`：提示布局、工作区定位、非激活窗口及自动关闭检查。
+- `PomodoroIntegrationTests`：活动绑定、手动启动、记录保持、托盘时推进及资源释放检查。
 
 测试使用 `build` 下独立的测试目录及测试进程，不修改实际记录，也不连接在线服务。测试数据保留在该目录中，便于检查。运行应用构建产物前，仍需退出已运行的 TimeTrace。
 
@@ -174,11 +190,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Test
 
 ## 本次验证
 
-v1.13 编译成功。本机通过 407 项存储、10 项单实例、60 项目录隐私边界、104 项受限更新、160 项任务界面及 100 项周期任务检查，共 841 项；另 2 项文件符号链接检查因 Windows 创建权限跳过，目录联接及硬链接检查已通过。已使用独立演示数据核对新增弹窗默认一次性、列表周期标识及详情历史显示。所有测试使用独立目录，不修改实际记录；CI 结果以本次发布提交对应的 [Verify Windows build 工作流](https://github.com/Deon-D/TimeTrace/actions/workflows/verify.yml) 为准。
+v1.14 编译成功。本机通过 407 项存储、10 项单实例、60 项隐私边界、104 项受限更新、160 项任务界面、100 项周期任务、59 项番茄计时、26 项提醒弹窗及 57 项番茄集成检查，共 983 项；另 2 项文件符号链接检查因 Windows 创建权限跳过，目录联接和硬链接检查通过。番茄测试使用注入时钟和独立数据，无需实际等待 40 分钟，不修改真实记录。所有测试使用独立目录，不修改实际记录；CI 结果以本次发布提交对应的 [Verify Windows build 工作流](https://github.com/Deon-D/TimeTrace/actions/workflows/verify.yml) 为准。
 
 ## 发布维护
 
-1. 递增 `src/AssemblyInfo.cs` 的 `AssemblyVersion`、`AssemblyFileVersion` 及 `src/app.manifest` 的 `assemblyIdentity version`，三者保持一致。正式 Release 标签使用对应的 `v主版本.次版本[.修订版]`，例如文件版本 `1.13.0.0` 对应 `v1.13`；文件版本必须与标签规范化后的版本一致。
+1. 递增 `src/AssemblyInfo.cs` 的 `AssemblyVersion`、`AssemblyFileVersion` 及 `src/app.manifest` 的 `assemblyIdentity version`，三者保持一致。正式 Release 标签使用对应的 `v主版本.次版本[.修订版]`，例如文件版本 `1.14.0.0` 对应 `v1.14`；文件版本必须与标签规范化后的版本一致。
 2. 执行构建和全部测试，并确认 Windows CI 通过。更新说明中的版本、验证结果和包名须与实际产物一致。
 3. 用同一份构建的 `TimeTrace.exe` 和 `使用说明.txt` 制作便携 ZIP，不包含 `Data`、测试数据或本机配置。计算最终 EXE 的 SHA-256，生成 UTF-8 的 `SHA256SUMS.txt`；至少包含一行 `<64 位十六进制哈希>  TimeTrace.exe`，文件名必须完全一致。可同时写入便携 ZIP 的哈希。
 4. 在 [仓库 Releases](https://github.com/Deon-D/TimeTrace/releases) 创建对应标签的草稿，上传三个附件：`TimeTrace.exe`、`SHA256SUMS.txt`、`TimeTrace-Windows-v版本.zip`。确认附件完整、版本和哈希正确后发布为正式 Release，并设为最新版本。用户在应用内手动更新时需要前两个独立附件，ZIP 供应用外手动下载；只上传 ZIP 不足以支持应用内更新。
@@ -193,10 +209,11 @@ v1.13 编译成功。本机通过 407 项存储、10 项单实例、60 项目录
 - `tests\SingleInstanceTests.cs`、`tests\PrivacyTests.cs`、`tests\UpdateTests.cs`：单实例、业务数据边界与受限手动更新检查。
 - `tests\TaskTraceViewTests.cs`：任务列表局部更新、展开收起和显示状态检查。
 - `tests\RecurringTaskTests.cs`：重复周期、历史归档及跨期写入保护检查。
+- `src\PomodoroTimer.cs`、`src\PomodoroNotice.cs`：本机番茄计时与小提示；对应的番茄测试覆盖模型、通知和活动集成。
 - `build.ps1`：构建与测试入口。
 - `.github\workflows\verify.yml`：Windows CI 构建与测试。
-- `dist\TimeTrace.exe`：默认构建及本机最新程序；本次发布产物位于 `dist\v1.13\TimeTrace.exe`。
+- `dist\TimeTrace.exe`：默认构建及本机最新程序；本次发布产物位于 `dist\v1.14\TimeTrace.exe`。
 - `dist\使用说明.txt`：随便携版交付的使用说明。
-- `TimeTrace-Windows-v1.13.zip`：便携版发布包。
+- `TimeTrace-Windows-v1.14.zip`：便携版发布包。
 
 本版聚焦本地个人记录，尚未提供跨设备同步。

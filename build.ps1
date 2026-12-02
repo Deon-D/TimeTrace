@@ -54,13 +54,17 @@ Write-Host ('Built: ' + $executable)
 if ($Test) {
     $buildDirectory = Join-Path $projectRoot 'build'
     [System.IO.Directory]::CreateDirectory($buildDirectory) | Out-Null
+    $integrationSources = @($sources | Where-Object { [System.IO.Path]::GetFileName($_) -ne 'Program.cs' } | ForEach-Object { 'src\' + [System.IO.Path]::GetFileName($_) }) + @('tests\PomodoroIntegrationTests.cs')
     $suites = @(
         @{ Name='StorageTests'; Sources=@('src\Storage.cs','src\LocalFileScope.cs','tests\StorageTests.cs') },
         @{ Name='SingleInstanceTests'; Sources=@('src\SingleInstance.cs','tests\SingleInstanceTests.cs') },
         @{ Name='PrivacyTests'; Sources=@('src\Storage.cs','src\LocalFileScope.cs','src\AppPaths.cs','tests\PrivacyTests.cs') },
         @{ Name='UpdateTests'; Sources=@('src\UpdateService.cs','src\SingleInstance.cs','src\LocalFileScope.cs','src\AssemblyInfo.cs','tests\UpdateTests.cs') },
         @{ Name='TaskTraceViewTests'; Sources=@('src\Storage.cs','src\LocalFileScope.cs','src\Theme.cs','src\TaskTraceView.cs','src\TaskHistoryText.cs','src\TaskProgressDialog.cs','src\TaskDetailsDialog.cs','tests\TaskTraceViewTests.cs') },
-        @{ Name='RecurringTaskTests'; Sources=@('src\Storage.cs','src\LocalFileScope.cs','tests\RecurringTaskTests.cs') }
+        @{ Name='RecurringTaskTests'; Sources=@('src\Storage.cs','src\LocalFileScope.cs','tests\RecurringTaskTests.cs') },
+        @{ Name='PomodoroTests'; Sources=@('src\PomodoroTimer.cs','tests\PomodoroTests.cs') },
+        @{ Name='PomodoroNoticeTests'; Sources=@('src\Storage.cs','src\LocalFileScope.cs','src\Theme.cs','src\PomodoroNotice.cs','tests\PomodoroNoticeTests.cs') },
+        @{ Name='PomodoroIntegrationTests'; Sources=$integrationSources }
     )
     $failures = New-Object 'System.Collections.Generic.List[string]'
     foreach ($suite in $suites) {

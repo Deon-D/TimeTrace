@@ -21,6 +21,12 @@ namespace TimeTrace
         private readonly Label footer = Theme.Label("记录保存在此电脑", 9, Theme.Muted, false);
         private readonly Label headerDate = Theme.Label("", 9, Theme.Muted, false);
         private readonly ActionButton toggle = new ActionButton(true);
+        private readonly ActionButton pomodoroButton = new ActionButton(false);
+        private readonly Label pomodoroStatus = Theme.Label("40 分钟专注 · 10 分钟休息", 9, Theme.Muted, false);
+        private readonly PomodoroTimer pomodoro;
+        private readonly Action<string, string> showPomodoroNotice;
+        private RunningRecord pomodoroActivity;
+        private PomodoroNotice pomodoroNotice;
         private readonly FlowLayoutPanel records = new FlowLayoutPanel();
         private readonly Timer ticker = new Timer();
         private readonly ToolTip hints = new ToolTip();
@@ -47,8 +53,15 @@ namespace TimeTrace
         private bool busy;
 
         public MainForm(DataStore dataStore)
+            : this(dataStore, new PomodoroTimer(), null) { }
+
+        internal MainForm(DataStore dataStore, PomodoroTimer pomodoroTimer, Action<string, string> notice)
         {
+            if (dataStore == null) throw new ArgumentNullException("dataStore");
+            if (pomodoroTimer == null) throw new ArgumentNullException("pomodoroTimer");
             SuspendLayout();
+            pomodoro = pomodoroTimer;
+            showPomodoroNotice = notice ?? ShowPomodoroNotice;
             store = dataStore; Text = "TimeTrace"; Font = Theme.Font(10, false);
             AutoScaleDimensions = new SizeF(96F, 96F); AutoScaleMode = AutoScaleMode.Dpi;
             ClientSize = new Size(1040, 780); MinimumSize = new Size(820, 640); MaximizeBox = true;
@@ -70,8 +83,19 @@ namespace TimeTrace
             {
                 if (!showingTasks && args.Control && args.KeyCode == Keys.Enter) { args.SuppressKeyPress = true; ToggleTimer(this, EventArgs.Empty); }
             };
-            FormClosed += delegate { ticker.Dispose(); hints.Dispose(); menu.Dispose(); lifetime.Dispose(); };
             ResumeLayout(true);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (pomodoro != null) pomodoro.Stop();
+                ClosePomodoroNotice();
+                ticker.Dispose(); hints.Dispose(); menu.Dispose();
+                if (lifetime != null) lifetime.Dispose();
+            }
+            base.Dispose(disposing);
         }
         public void RestoreFromBackground() { lifetime.Restore(); }
         private void FitToWorkingArea()
@@ -158,15 +182,20 @@ namespace TimeTrace
             manageTags.Text = "管理"; manageTags.Ghost = true; manageTags.Dock = DockStyle.Fill; manageTags.Margin = Padding.Empty; manageTags.AccessibleName = "管理预设标签";
             manageTags.Click += ManageTags; tagHeading.Controls.Add(manageTags, 1, 0); form.Controls.Add(tagHeading, 0, 3);
             tagChoices.Dock = DockStyle.Fill; tagChoices.AutoScroll = true; tagChoices.WrapContents = true; tagChoices.Margin = Padding.Empty; tagChoices.Padding = new Padding(0, 4, 0, 0); tagChoices.BackColor = Theme.Surface; form.Controls.Add(tagChoices, 0, 4);
-            TableLayoutPanel timer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Margin = new Padding(0, 8, 0, 0) };
+            TableLayoutPanel timer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, Margin = new Padding(0, 8, 0, 0) };
             timer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            foreach (int height in new int[] { 58, 26, 14, 46 }) timer.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+            foreach (int height in new int[] { 54, 22, 8, 40, 34 }) timer.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
             timer.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             clock.Font = new Font("Segoe UI", 30, FontStyle.Regular); clock.TextAlign = ContentAlignment.MiddleCenter; timer.Controls.Add(clock, 0, 0);
             status.TextAlign = ContentAlignment.MiddleCenter; status.AutoEllipsis = true; timer.Controls.Add(status, 0, 1);
             toggle.Text = "开始记录"; toggle.Font = Theme.Font(10, true); toggle.Dock = DockStyle.Fill; toggle.Margin = new Padding(12, 0, 12, 0); toggle.AccessibleName = "开始或结束记录"; toggle.Click += ToggleTimer;
             hints.SetToolTip(toggle, "Ctrl + Enter 也可开始或结束记录"); timer.Controls.Add(toggle, 0, 3);
-            Label shortcut = Theme.Label("Ctrl + Enter", 9, Theme.Muted, false); shortcut.TextAlign = ContentAlignment.MiddleCenter; timer.Controls.Add(shortcut, 0, 4);
+            pomodoroButton.Text = "开启番茄钟"; pomodoroButton.Ghost = true; pomodoroButton.Font = Theme.Font(9, false);
+            pomodoroButton.Dock = DockStyle.Fill; pomodoroButton.Margin = new Padding(12, 4, 12, 0);
+            pomodoroButton.AccessibleName = "手动开启番茄钟"; pomodoroButton.Click += TogglePomodoro;
+            timer.Controls.Add(pomodoroButton, 0, 4);
+            pomodoroStatus.TextAlign = ContentAlignment.MiddleCenter; pomodoroStatus.AutoEllipsis = true;
+            pomodoroStatus.AccessibleName = "番茄钟状态"; timer.Controls.Add(pomodoroStatus, 0, 5);
             composerColumns.Controls.Add(form, 0, 0); composerColumns.Controls.Add(timer, 2, 0);
             composer.Controls.Add(composerColumns); root.Controls.Add(composer, 0, 1);
 
@@ -249,6 +278,10 @@ namespace TimeTrace
                     "\n\n导出的 CSV 位于该目录的 Exports 文件夹。", "数据存储位置", MessageBoxButtons.OK, MessageBoxIcon.Information);
             });
             menu.Items.Add(new ToolStripSeparator());
+            ToolStripMenuItem pomodoroItem = new ToolStripMenuItem("开启番茄钟（40 / 10 分钟）");
+            pomodoroItem.Click += TogglePomodoro;
+            menu.Items.Add(pomodoroItem);
+            menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("检查更新…", null, CheckForUpdates);
             menu.Items.Add("关于与隐私", null, delegate
             {
@@ -281,7 +314,14 @@ namespace TimeTrace
             ToolStripMenuItem trayMode = new ToolStripMenuItem("关闭时收起到系统托盘") { CheckOnClick = true };
             trayMode.CheckedChanged += delegate { lifetime.CloseToTray = trayMode.Checked; }; menu.Items.Add(trayMode);
             ToolStripMenuItem quit = new ToolStripMenuItem("退出应用"); quit.Click += delegate { lifetime.ExitApplication(); }; menu.Items.Add(quit);
-            menu.Opening += delegate { alwaysOnTop.Checked = store.Data.AlwaysOnTop; trayMode.Checked = lifetime.CloseToTray; quit.Text = store.Data.Running == null ? "退出应用" : "结束记录并退出"; };
+            menu.Opening += delegate
+            {
+                alwaysOnTop.Checked = store.Data.AlwaysOnTop; trayMode.Checked = lifetime.CloseToTray;
+                quit.Text = store.Data.Running == null ? "退出应用" : "结束记录并退出";
+                pomodoroItem.Text = pomodoro.IsRunning ? "关闭番茄钟" : "开启番茄钟（40 / 10 分钟）";
+                pomodoroItem.Checked = pomodoro.IsRunning;
+                pomodoroItem.Enabled = !busy && (pomodoro.IsRunning || store.Data.Running != null || !showingTasks);
+            };
         }
         private void CheckForUpdates(object sender, EventArgs args)
         {
@@ -346,6 +386,7 @@ namespace TimeTrace
             RefreshActivityLink();
             toggle.Text = active ? "结束并保存" : "开始记录";
             status.Text = active ? "● 正在记录" : "准备开始"; status.ForeColor = active ? Theme.Accent : Theme.Muted; hints.SetToolTip(status, status.Text); UpdateClock();
+            RefreshPomodoroDisplay();
         }
         private void ToggleTimer(object sender, EventArgs args)
         {
@@ -369,6 +410,7 @@ namespace TimeTrace
             try
             {
                 TimeRecord saved = store.Stop(DateTime.UtcNow); selectedTaskLink = null; freeActivityDraft = ""; input.Editor.Clear(); footer.Text = "已保存 · " + Theme.ShortDuration(saved.EndUtc - saved.StartUtc);
+                StopPomodoro();
                 RefreshSuggestions(); SyncRunning(); RefreshTags(); RefreshRecords(); input.Editor.Focus();
             }
             catch (Exception ex) { ShowError(ex); }
@@ -376,6 +418,7 @@ namespace TimeTrace
         }
         private void Tick(object sender, EventArgs args)
         {
+            UpdatePomodoro();
             UpdateClock();
             if (DateTime.Today != lastToday) { if (selectedDay == lastToday) selectedDay = DateTime.Today; lastToday = DateTime.Today; headerDate.Text = DateTime.Today.ToString("M 月 d 日"); RefreshRecords(); }
             if (!Visible || WindowState == FormWindowState.Minimized || showingTasks) return;
@@ -385,7 +428,81 @@ namespace TimeTrace
         {
             clock.Text = store.Data.Running == null ? "00:00:00" : Theme.Duration(DateTime.UtcNow - store.Data.Running.StartUtc);
             backgroundTimer.Text = store.Data.Running == null ? "" : "正在计时  " + clock.Text;
+            if (pomodoro.IsRunning) backgroundTimer.Text += " · " + pomodoroStatus.Text;
             hints.SetToolTip(backgroundTimer, backgroundTimer.Text);
+        }
+
+        private void TogglePomodoro(object sender, EventArgs args)
+        {
+            if (busy) return;
+            if (pomodoro.IsRunning) { StopPomodoro(); UpdateClock(); return; }
+            // This button is the explicit opt-in. Normal activity recording never starts it.
+            if (store.Data.Running == null) ToggleTimer(sender, args);
+            if (store.Data.Running == null) return;
+            pomodoroActivity = store.Data.Running;
+            pomodoro.Start();
+            RefreshPomodoroDisplay();
+            UpdateClock();
+        }
+
+        private void StopPomodoro()
+        {
+            pomodoro.Stop();
+            pomodoroActivity = null;
+            ClosePomodoroNotice();
+            RefreshPomodoroDisplay();
+        }
+
+        internal void UpdatePomodoro()
+        {
+            if (pomodoro.IsRunning && !Object.ReferenceEquals(pomodoroActivity, store.Data.Running))
+                StopPomodoro();
+            PomodoroTransition transition = pomodoro.Tick();
+            RefreshPomodoroDisplay();
+            if (transition == PomodoroTransition.None) return;
+            string activity = pomodoroActivity == null ? "" : pomodoroActivity.EventName;
+            string title = transition == PomodoroTransition.BreakStarted ? "专注完成，休息一下" : "休息结束，继续专注";
+            string message = transition == PomodoroTransition.BreakStarted ? "已专注 40 分钟，休息 10 分钟吧。" : "10 分钟休息结束，下一轮 40 分钟已开始。";
+            try { showPomodoroNotice(title, message + "\n" + activity + " · 活动继续计时"); }
+            catch (Exception ex) { footer.Text = "番茄提醒未能显示：" + ex.Message; }
+        }
+
+        private void RefreshPomodoroDisplay()
+        {
+            bool active = pomodoro.IsRunning;
+            pomodoroButton.Text = active ? "关闭番茄钟" : "开启番茄钟";
+            pomodoroButton.AccessibleName = active ? "手动关闭番茄钟" : "手动开启番茄钟";
+            hints.SetToolTip(pomodoroButton, active ? "关闭提醒，活动仍继续计时" : "手动开启：专注 40 分钟、休息 10 分钟循环提醒；尚未记录时同时开始当前活动");
+            if (active)
+            {
+                TimeSpan remaining = pomodoro.Remaining;
+                int seconds = Math.Max(0, (int)Math.Ceiling(remaining.TotalSeconds));
+                string phase = pomodoro.Phase == PomodoroPhase.Focus ? "专注" : "休息";
+                pomodoroStatus.Text = phase + " · " + (seconds / 60).ToString("00") + ":" + (seconds % 60).ToString("00");
+                pomodoroStatus.ForeColor = pomodoro.Phase == PomodoroPhase.Focus ? Theme.Accent : Theme.Muted;
+            }
+            else
+            {
+                pomodoroStatus.Text = "40 分钟专注 · 10 分钟休息";
+                pomodoroStatus.ForeColor = Theme.Muted;
+            }
+            pomodoroStatus.AccessibleDescription = active ? pomodoroStatus.Text + "，活动继续计时" : "未开启，需要手动开启";
+        }
+
+        private void ShowPomodoroNotice(string title, string message)
+        {
+            ClosePomodoroNotice();
+            PomodoroNotice notice = new PomodoroNotice(title, message, Screen.FromControl(this).WorkingArea);
+            pomodoroNotice = notice;
+            notice.FormClosed += delegate { if (Object.ReferenceEquals(pomodoroNotice, notice)) pomodoroNotice = null; };
+            notice.Show();
+        }
+
+        private void ClosePomodoroNotice()
+        {
+            PomodoroNotice notice = pomodoroNotice;
+            pomodoroNotice = null;
+            if (notice != null && !notice.IsDisposed) notice.Dispose();
         }
         private TimeRecord RunningAsRecord()
         {
