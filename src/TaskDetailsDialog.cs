@@ -1,8 +1,5 @@
 using System;
-using System.Collections.Generic;
 using System.Drawing;
-using System.Linq;
-using System.Text;
 using System.Windows.Forms;
 
 namespace TimeTrace
@@ -17,13 +14,14 @@ namespace TimeTrace
         {
             if (project == null) throw new ArgumentNullException("project");
             if (task == null) throw new ArgumentNullException("task");
+            bool recurring = task.Recurrence != TaskRecurrence.None;
 
             SuspendLayout();
             Text = "任务详情 · " + project.Number + "." + task.Number;
             Theme.StyleDialog(this);
             AutoScaleDimensions = new SizeF(96, 96);
             AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(660, 660);
+            ClientSize = new Size(660, recurring ? 696 : 660);
             MinimumSize = new Size(520, 520);
             StartPosition = FormStartPosition.CenterParent;
             ShowInTaskbar = false;
@@ -36,7 +34,7 @@ namespace TimeTrace
                 Padding = new Padding(24), Margin = Padding.Empty, AutoScroll = true
             };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            foreach (int height in new[] { 36, 52, 22, 90, 56, 30 })
+            foreach (int height in new[] { 36, 52, 22, 90, recurring ? 92 : 56, 30 })
                 root.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
@@ -50,7 +48,7 @@ namespace TimeTrace
             projectName.Text = "项目 " + project.Number + " · " + project.Name;
             projectName.Margin = new Padding(0, 4, 0, 6);
             root.Controls.Add(projectName, 0, 1);
-            root.Controls.Add(Theme.Label("子任务 " + project.Number + "." + task.Number, 9, Theme.Muted, false), 0, 2);
+            root.Controls.Add(Theme.Label("子任务 " + project.Number + "." + task.Number + " · " + TaskHistoryText.TypeLabel(task.Recurrence), 9, Theme.Muted, false), 0, 2);
 
             TextBox taskName = ReadOnlyText("子任务完整名称", 12, true);
             taskName.Text = task.Title;
@@ -60,45 +58,34 @@ namespace TimeTrace
 
             TableLayoutPanel metadata = new TableLayoutPanel
             {
-                Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2,
+                Dock = DockStyle.Fill, ColumnCount = 2, RowCount = recurring ? 3 : 2,
                 Margin = new Padding(0, 6, 0, 4)
             };
             metadata.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45));
             metadata.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55));
-            metadata.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
-            metadata.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+            for (int i = 0; i < metadata.RowCount; i++) metadata.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / metadata.RowCount));
             string priority = task.Priority == TaskPriority.High ? "高" : task.Priority == TaskPriority.Low ? "低" : "中";
             metadata.Controls.Add(Theme.Label("优先级  " + priority, 9, Theme.Ink, false), 0, 0);
             metadata.Controls.Add(Theme.Label("完成进度  " + task.ProgressPercent + "% · " + (task.IsCompleted ? "已完成" : "未完成"), 9, Theme.Ink, false), 1, 0);
             string date = task.DueUtc.HasValue ? task.DueUtc.Value.ToLocalTime().ToString("yyyy-MM-dd") : "未设置";
             bool overdue = DataStore.IsTaskOverdue(task, DateTime.UtcNow);
-            Label due = Theme.Label("计划完成日期  " + date + (overdue ? " · 已超期" : ""), 9, overdue ? Theme.Danger : Theme.Muted, false);
+            string periodOrDue = recurring ? "当前周期  " + DataStore.GetTaskPeriodLabel(task) : "计划完成日期  " + date + (overdue ? " · 已超期" : "");
+            Label due = Theme.Label(periodOrDue, 9, overdue ? Theme.Danger : Theme.Muted, false);
+            due.AccessibleName = periodOrDue;
             metadata.Controls.Add(due, 0, 1);
             metadata.SetColumnSpan(due, 2);
+            if (recurring)
+            {
+                Label rule = Theme.Label(TaskHistoryText.ResetRule(task.Recurrence), 9, Theme.Muted, false);
+                metadata.Controls.Add(rule, 0, 2);
+                metadata.SetColumnSpan(rule, 2);
+            }
             root.Controls.Add(metadata, 0, 4);
 
-            List<TaskProgressUpdate> updates = task.ProgressUpdates ?? new List<TaskProgressUpdate>();
-            root.Controls.Add(Theme.Label("进展历史 · " + updates.Count + " 条", 10, Theme.Ink, true), 0, 5);
+            root.Controls.Add(Theme.Label(TaskHistoryText.Heading(task), 10, Theme.Ink, true), 0, 5);
             TextBox history = ReadOnlyText("完整进展历史，最新记录在前", 10, false);
-            if (updates.Count == 0)
-            {
-                history.ForeColor = Theme.Muted;
-                history.Text = "还没有进展记录。\r\n\r\n点击“更新进展”记录完成百分比和说明。";
-            }
-            else
-            {
-                StringBuilder content = new StringBuilder();
-                // Reverse preserves append order when timestamps are identical.
-                foreach (TaskProgressUpdate update in updates.AsEnumerable().Reverse().OrderByDescending(u => u.CreatedUtc))
-                {
-                    if (content.Length > 0) content.AppendLine().AppendLine();
-                    content.Append(update.CreatedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm"));
-                    content.Append("  ·  ").Append(update.ProgressPercent).AppendLine("%");
-                    string detail = String.IsNullOrWhiteSpace(update.Note) ? "更新进度" : update.Note;
-                    content.Append(detail.Replace("\r\n", "\n").Replace("\r", "\n").Replace("\n", Environment.NewLine));
-                }
-                history.Text = content.ToString();
-            }
+            if (!recurring && task.ProgressUpdates.Count == 0) history.ForeColor = Theme.Muted;
+            history.Text = TaskHistoryText.Build(task, "还没有进展记录。\r\n\r\n点击“更新进展”记录完成百分比和说明。");
             Card historyFrame = new Card { Dock = DockStyle.Fill, Padding = new Padding(12), Margin = new Padding(0, 0, 0, 12) };
             historyFrame.Controls.Add(history);
             root.Controls.Add(historyFrame, 0, 6);
@@ -123,7 +110,7 @@ namespace TimeTrace
             // Opening details is read-only. Enter must not silently choose an action.
             Shown += delegate
             {
-                root.AutoScrollMinSize = new Size(0, (int)Math.Round(580 * CurrentAutoScaleDimensions.Height / 96F));
+                root.AutoScrollMinSize = new Size(0, (int)Math.Round((recurring ? 616 : 580) * CurrentAutoScaleDimensions.Height / 96F));
                 projectName.Select(0, 0);
                 taskName.Select(0, 0);
                 history.Select(0, 0);

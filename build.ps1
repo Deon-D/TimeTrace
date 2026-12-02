@@ -59,7 +59,8 @@ if ($Test) {
         @{ Name='SingleInstanceTests'; Sources=@('src\SingleInstance.cs','tests\SingleInstanceTests.cs') },
         @{ Name='PrivacyTests'; Sources=@('src\Storage.cs','src\LocalFileScope.cs','src\AppPaths.cs','tests\PrivacyTests.cs') },
         @{ Name='UpdateTests'; Sources=@('src\UpdateService.cs','src\SingleInstance.cs','src\LocalFileScope.cs','src\AssemblyInfo.cs','tests\UpdateTests.cs') },
-        @{ Name='TaskTraceViewTests'; Sources=@('src\Storage.cs','src\LocalFileScope.cs','src\Theme.cs','src\TaskTraceView.cs','src\TaskProgressDialog.cs','src\TaskDetailsDialog.cs','tests\TaskTraceViewTests.cs') }
+        @{ Name='TaskTraceViewTests'; Sources=@('src\Storage.cs','src\LocalFileScope.cs','src\Theme.cs','src\TaskTraceView.cs','src\TaskHistoryText.cs','src\TaskProgressDialog.cs','src\TaskDetailsDialog.cs','tests\TaskTraceViewTests.cs') },
+        @{ Name='RecurringTaskTests'; Sources=@('src\Storage.cs','src\LocalFileScope.cs','tests\RecurringTaskTests.cs') }
     )
     $failures = New-Object 'System.Collections.Generic.List[string]'
     foreach ($suite in $suites) {

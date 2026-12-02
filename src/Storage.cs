@@ -49,6 +49,7 @@ namespace TimeTrace
     }
 
     public enum TaskPriority { Low = 0, Normal = 1, High = 2 }
+    public enum TaskRecurrence { None = 0, Daily = 1, Weekly = 2 }
 
     public class TaskProject
     {
@@ -74,6 +75,22 @@ namespace TimeTrace
         public DateTime? DueUtc;
         public int ProgressPercent;
         public List<TaskProgressUpdate> ProgressUpdates = new List<TaskProgressUpdate>();
+        public TaskRecurrence Recurrence;
+        // Local business dates. A business day starts at 03:00, not midnight.
+        public string PeriodStartDate;
+        public List<TaskPeriodSnapshot> PeriodHistory = new List<TaskPeriodSnapshot>();
+    }
+
+    public class TaskPeriodSnapshot
+    {
+        public TaskRecurrence Recurrence;
+        public string StartDate;
+        public string EndDate;
+        public int ProgressPercent;
+        public DateTime? CompletedUtc;
+        public List<TaskProgressUpdate> ProgressUpdates = new List<TaskProgressUpdate>();
+        // Empty intervening periods are summarized, never expanded into task rows.
+        public int SkippedPeriodsAfter;
     }
 
     public class TaskProgressUpdate
@@ -419,6 +436,7 @@ namespace TimeTrace
                             throw new InvalidDataException("任务完成时间不能早于创建时间。");
                     }
                     ValidateTaskProgress(task, progressIds);
+                    ValidateTaskRecurrence(task, progressIds);
                 }
                 if (project.NextTaskNumber < 1 || taskNumbers.Any(number => number >= project.NextTaskNumber))
                     throw new InvalidDataException("子任务编号计数器无效。");
@@ -444,6 +462,54 @@ namespace TimeTrace
             }
             if (task.ProgressUpdates.Count > 0 && task.ProgressUpdates[task.ProgressUpdates.Count - 1].ProgressPercent != task.ProgressPercent)
                 throw new InvalidDataException("最新进展与任务当前进度不一致。");
+        }
+
+        private static void ValidateTaskRecurrence(ProjectTask task, HashSet<string> progressIds)
+        {
+            CheckRecurrence(task.Recurrence);
+            if (task.PeriodHistory == null) throw new InvalidDataException("重复任务的周期历史不完整。");
+            if (task.Recurrence == TaskRecurrence.None)
+            {
+                if (task.PeriodStartDate != null || task.PeriodHistory.Count != 0)
+                    throw new InvalidDataException("一次性任务不能包含重复周期。");
+                return;
+            }
+            DateTime currentStart = ParsePeriodDate(task.PeriodStartDate);
+            int days = PeriodLength(task.Recurrence);
+            if (currentStart > DateTime.MaxValue.Date.AddDays(1 - days))
+                throw new InvalidDataException("重复任务的周期结束日期超出范围。");
+            if (!task.DueUtc.HasValue || task.Recurrence == TaskRecurrence.Weekly && currentStart.DayOfWeek != DayOfWeek.Monday)
+                throw new InvalidDataException("重复任务的当前周期无效。");
+            DateTime? expectedStart = null;
+            foreach (TaskPeriodSnapshot period in task.PeriodHistory)
+            {
+                if (period == null || period.Recurrence != task.Recurrence || period.SkippedPeriodsAfter < 0)
+                    throw new InvalidDataException("重复任务的历史周期无效。");
+                DateTime start = ParsePeriodDate(period.StartDate);
+                DateTime end = ParsePeriodDate(period.EndDate);
+                if (end != start.AddDays(days - 1) || start >= currentStart ||
+                    task.Recurrence == TaskRecurrence.Weekly && start.DayOfWeek != DayOfWeek.Monday ||
+                    expectedStart.HasValue && start != expectedStart.Value ||
+                    (period.ProgressPercent == 100) != period.CompletedUtc.HasValue)
+                    throw new InvalidDataException("重复任务的历史日期或完成状态无效。");
+                long advanceDays = (1L + period.SkippedPeriodsAfter) * days;
+                if (advanceDays > (DateTime.MaxValue.Date - start).Days)
+                    throw new InvalidDataException("重复任务的空档周期数无效。");
+                expectedStart = start.AddDays(advanceDays);
+                if (period.CompletedUtc.HasValue)
+                {
+                    period.CompletedUtc = Utc(period.CompletedUtc.Value);
+                    if (period.CompletedUtc.Value < task.CreatedUtc)
+                        throw new InvalidDataException("历史周期的完成时间早于任务创建。");
+                }
+                ValidateTaskProgress(new ProjectTask
+                {
+                    CreatedUtc = task.CreatedUtc, ProgressPercent = period.ProgressPercent,
+                    IsCompleted = period.ProgressPercent == 100, ProgressUpdates = period.ProgressUpdates
+                }, progressIds);
+            }
+            if (expectedStart.HasValue && expectedStart.Value != currentStart)
+                throw new InvalidDataException("历史周期与当前周期不连续，缺少空档记录。");
         }
 
         private static bool IsValidProgressNote(string note)
@@ -712,14 +778,22 @@ namespace TimeTrace
 
         public ProjectTask AddTask(string projectId, string title, TaskPriority priority, DateTime? dueUtc, DateTime nowUtc)
         {
+            return AddTask(projectId, title, priority, dueUtc, TaskRecurrence.None, nowUtc);
+        }
+
+        public ProjectTask AddTask(string projectId, string title, TaskPriority priority, DateTime? dueUtc, TaskRecurrence recurrence, DateTime nowUtc)
+        {
             TaskProject project = FindProject(projectId);
             CheckPriority(priority);
+            CheckRecurrence(recurrence);
             CheckNextNumber(project.NextTaskNumber);
             int previousNext = project.NextTaskNumber;
             var task = new ProjectTask
             {
                 Id = Guid.NewGuid().ToString("N"), Title = TaskText(title, 160, "任务名称"),
-                CreatedUtc = TaskTime(nowUtc), Number = previousNext, Priority = priority, DueUtc = DueTime(dueUtc)
+                CreatedUtc = TaskTime(nowUtc), Number = previousNext, Priority = priority,
+                Recurrence = recurrence, PeriodStartDate = GetCurrentTaskPeriodStart(recurrence, nowUtc),
+                DueUtc = recurrence == TaskRecurrence.None ? DueTime(dueUtc) : (DateTime?)PeriodDueDate(recurrence, GetCurrentTaskPeriodStart(recurrence, nowUtc))
             };
             if (task.CreatedUtc < project.CreatedUtc)
                 throw new ArgumentException("系统时间早于项目创建时间，请检查系统时钟后重试。");
@@ -745,7 +819,7 @@ namespace TimeTrace
             ProjectTask task = FindTask(FindProject(projectId), taskId);
             string updatedTitle = TaskText(title, 160, "任务名称");
             CheckPriority(priority);
-            DateTime? updatedDue = DueTime(dueUtc);
+            DateTime? updatedDue = task.Recurrence == TaskRecurrence.None ? DueTime(dueUtc) : task.DueUtc;
             string previous = task.Title;
             TaskPriority previousPriority = task.Priority;
             DateTime? previousDue = task.DueUtc;
@@ -758,6 +832,8 @@ namespace TimeTrace
 
         public static bool IsTaskOverdue(ProjectTask task, DateTime nowUtc)
         {
+            if (task != null && task.Recurrence != TaskRecurrence.None)
+                return !task.IsCompleted && String.CompareOrdinal(GetCurrentTaskPeriodStart(task.Recurrence, nowUtc), task.PeriodStartDate) > 0;
             return task != null && task.DueUtc.HasValue && !task.IsCompleted && IsDeadlinePast(task.DueUtc.Value, nowUtc);
         }
 
@@ -778,6 +854,131 @@ namespace TimeTrace
             return project == null || project.Tasks == null || project.Tasks.Count == 0 ? 0 : project.Tasks.Average(task => (double)task.ProgressPercent);
         }
 
+        private static void CheckRecurrence(TaskRecurrence recurrence)
+        {
+            if (recurrence != TaskRecurrence.None && recurrence != TaskRecurrence.Daily && recurrence != TaskRecurrence.Weekly)
+                throw new ArgumentException("请选择一次性、每日或每周任务。");
+        }
+
+        private static int PeriodLength(TaskRecurrence recurrence) { return recurrence == TaskRecurrence.Weekly ? 7 : 1; }
+
+        private static DateTime ParsePeriodDate(string value)
+        {
+            DateTime date;
+            if (!DateTime.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out date) || date == DateTime.MinValue)
+                throw new InvalidDataException("重复任务的周期日期无效。");
+            return date.Date;
+        }
+
+        public static string GetCurrentTaskPeriodStart(TaskRecurrence recurrence, DateTime nowUtc)
+        {
+            return GetCurrentTaskPeriodStart(recurrence, nowUtc, TimeZoneInfo.Local);
+        }
+
+        internal static string GetCurrentTaskPeriodStart(TaskRecurrence recurrence, DateTime nowUtc, TimeZoneInfo timeZone)
+        {
+            CheckRecurrence(recurrence);
+            if (recurrence == TaskRecurrence.None) return null;
+            DateTime local = TimeZoneInfo.ConvertTimeFromUtc(TaskTime(nowUtc), timeZone);
+            DateTime date = local.Date;
+            if (local.TimeOfDay < TimeSpan.FromHours(3)) date = date.AddDays(-1);
+            if (recurrence == TaskRecurrence.Weekly) date = date.AddDays(-((int)date.DayOfWeek + 6) % 7);
+            return date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        }
+
+        private static DateTime PeriodDueDate(TaskRecurrence recurrence, string startDate)
+        {
+            DateTime date = ParsePeriodDate(startDate).AddDays(PeriodLength(recurrence) - 1);
+            DateTime local = DateTime.SpecifyKind(date.AddHours(3), DateTimeKind.Unspecified);
+            // Resolve a rare local-clock gap forward without changing the business date.
+            while (TimeZoneInfo.Local.IsInvalidTime(local))
+            {
+                local = local.AddMinutes(1);
+                if (local.Date != date) throw new ArgumentException("本期截止日期在当前时区不存在。");
+            }
+            return TimeZoneInfo.ConvertTimeToUtc(local);
+        }
+
+        public static string GetTaskPeriodLabel(ProjectTask task)
+        {
+            if (task == null || task.Recurrence == TaskRecurrence.None) return "一次性";
+            DateTime start = ParsePeriodDate(task.PeriodStartDate);
+            return task.Recurrence == TaskRecurrence.Daily ? "每日 · " + task.PeriodStartDate :
+                "每周 · " + task.PeriodStartDate + " 至 " + start.AddDays(6).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        }
+
+        public bool AdvanceRecurringTasks(DateTime nowUtc)
+        {
+            return AdvanceRecurringTasks(nowUtc, null);
+        }
+
+        private bool AdvanceRecurringTasks(DateTime nowUtc, ProjectTask selectedTask)
+        {
+            DateTime now = TaskTime(nowUtc);
+            List<Action> undo = new List<Action>();
+            try
+            {
+                foreach (TaskProject project in Data.Projects)
+                foreach (ProjectTask task in project.Tasks)
+                {
+                    if (task.Recurrence == TaskRecurrence.None || selectedTask != null && task != selectedTask) continue;
+                    string nextDate = GetCurrentTaskPeriodStart(task.Recurrence, now);
+                    if (String.CompareOrdinal(nextDate, task.PeriodStartDate) <= 0) continue;
+                    DateTime latest = task.ProgressUpdates.Count == 0 ? task.CreatedUtc : task.ProgressUpdates[task.ProgressUpdates.Count - 1].CreatedUtc;
+                    if (now < task.CreatedUtc || now < latest || task.CompletedUtc.HasValue && now < task.CompletedUtc.Value)
+                        throw new ArgumentException("系统时间早于已有任务记录，暂不能开始新周期。");
+                    string previousDate = task.PeriodStartDate;
+                    DateTime? previousDue = task.DueUtc;
+                    int previousProgress = task.ProgressPercent;
+                    bool previousState = task.IsCompleted;
+                    DateTime? previousCompleted = task.CompletedUtc;
+                    List<TaskProgressUpdate> previousUpdates = task.ProgressUpdates;
+                    int previousHistoryCount = task.PeriodHistory.Count;
+                    undo.Add(delegate
+                    {
+                        task.PeriodStartDate = previousDate; task.DueUtc = previousDue;
+                        task.ProgressPercent = previousProgress; task.IsCompleted = previousState;
+                        task.CompletedUtc = previousCompleted; task.ProgressUpdates = previousUpdates;
+                        if (task.PeriodHistory.Count > previousHistoryCount)
+                            task.PeriodHistory.RemoveRange(previousHistoryCount, task.PeriodHistory.Count - previousHistoryCount);
+                    });
+                    DateTime start = ParsePeriodDate(previousDate);
+                    int days = PeriodLength(task.Recurrence);
+                    task.PeriodHistory.Add(new TaskPeriodSnapshot
+                    {
+                        Recurrence = task.Recurrence, StartDate = previousDate,
+                        EndDate = start.AddDays(days - 1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                        ProgressPercent = previousProgress, CompletedUtc = previousCompleted,
+                        ProgressUpdates = previousUpdates,
+                        SkippedPeriodsAfter = (ParsePeriodDate(nextDate) - start).Days / days - 1
+                    });
+                    task.PeriodStartDate = nextDate;
+                    task.DueUtc = PeriodDueDate(task.Recurrence, nextDate);
+                    task.ProgressPercent = 0; task.IsCompleted = false; task.CompletedUtc = null;
+                    task.ProgressUpdates = new List<TaskProgressUpdate>();
+                }
+                if (undo.Count == 0) return false;
+                Save();
+                return true;
+            }
+            catch
+            {
+                for (int i = undo.Count - 1; i >= 0; i--) undo[i]();
+                throw;
+            }
+        }
+
+        private void PrepareTaskPeriod(ProjectTask task, DateTime nowUtc, string expectedPeriodStartDate)
+        {
+            if (task.Recurrence == TaskRecurrence.None) return;
+            string current = GetCurrentTaskPeriodStart(task.Recurrence, nowUtc);
+            if (expectedPeriodStartDate != null && expectedPeriodStartDate != current)
+                throw new InvalidOperationException("任务已进入新周期。输入内容仍保留，请复制进展说明，取消后重新打开当前周期再保存。");
+            if (String.CompareOrdinal(current, task.PeriodStartDate) < 0)
+                throw new InvalidOperationException("系统日期早于任务当前周期，请检查系统时钟后重试。");
+            if (current != task.PeriodStartDate) AdvanceRecurringTasks(nowUtc, task);
+        }
+
         public List<TaskProject> GetProjectsByPriority()
         {
             return Data.Projects.OrderByDescending(p => p.Priority).ThenBy(p => p.Number).ToList();
@@ -790,18 +991,30 @@ namespace TimeTrace
 
         public void SetTaskCompleted(string projectId, string taskId, bool completed, DateTime nowUtc)
         {
+            SetTaskCompleted(projectId, taskId, completed, nowUtc, null);
+        }
+
+        public void SetTaskCompleted(string projectId, string taskId, bool completed, DateTime nowUtc, string expectedPeriodStartDate)
+        {
             ProjectTask task = FindTask(FindProject(projectId), taskId);
+            PrepareTaskPeriod(task, nowUtc, expectedPeriodStartDate);
             if (task.IsCompleted == completed) return;
-            UpdateTaskProgress(projectId, taskId, completed ? 100 : 0, completed ? "标记完成" : "重新打开任务", nowUtc);
+            UpdateTaskProgress(projectId, taskId, completed ? 100 : 0, completed ? "标记完成" : "重新打开任务", nowUtc, expectedPeriodStartDate);
         }
 
         public void UpdateTaskProgress(string projectId, string taskId, int progressPercent, string note, DateTime nowUtc)
+        {
+            UpdateTaskProgress(projectId, taskId, progressPercent, note, nowUtc, null);
+        }
+
+        public void UpdateTaskProgress(string projectId, string taskId, int progressPercent, string note, DateTime nowUtc, string expectedPeriodStartDate)
         {
             ProjectTask task = FindTask(FindProject(projectId), taskId);
             if (progressPercent < 0 || progressPercent > 100) throw new ArgumentException("任务进度必须在 0 到 100 之间。");
             note = note ?? "";
             if (!IsValidProgressNote(note)) throw new ArgumentException("进展备注最多 2000 个字符，只能包含文字、换行和制表符。");
             note = note.Trim();
+            PrepareTaskPeriod(task, nowUtc, expectedPeriodStartDate);
             if (note.Length == 0 && progressPercent == task.ProgressPercent)
                 throw new ArgumentException("请填写进展备注或调整完成百分比。");
             DateTime created = TaskTime(nowUtc);

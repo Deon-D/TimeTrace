@@ -14,8 +14,12 @@ namespace TimeTrace
         private readonly Label summary = Theme.Label("", 9, Theme.Muted, false);
         private readonly ActionButton[] filters = new ActionButton[3];
         private readonly Timer deadlineTimer = new Timer();
+        private readonly Label hint = Theme.Label("高 → 中 → 低排序 · 编号保持不变", 9, Theme.Muted, false);
         private int filter;
         private bool refreshing;
+        private int openDialogs;
+        private string checkedPeriodDay;
+        private DateTime nextPeriodRetryUtc;
 
         public TaskTraceView(DataStore dataStore)
         {
@@ -27,9 +31,14 @@ namespace TimeTrace
             BackColor = Theme.Background;
             Margin = Padding.Empty;
             BuildLayout();
+            RefreshRecurringPeriods(DateTime.UtcNow, false);
             deadlineTimer.Interval = 1000;
-            deadlineTimer.Tick += delegate { if (Visible) RefreshDeadlines(); };
-            VisibleChanged += delegate { if (Visible) RefreshDeadlines(); };
+            deadlineTimer.Tick += delegate
+            {
+                if (openDialogs == 0) RefreshRecurringPeriods(DateTime.UtcNow, false);
+                if (Visible) RefreshDeadlines();
+            };
+            VisibleChanged += delegate { if (Visible) { RefreshRecurringPeriods(DateTime.UtcNow, false); RefreshDeadlines(); } };
             deadlineTimer.Start();
             ResumeLayout(true);
         }
@@ -94,7 +103,6 @@ namespace TimeTrace
             rows.AccessibleName = "项目与子任务两级列表";
             rows.SizeChanged += delegate { SizeRows(); };
             root.Controls.Add(rows, 0, 2);
-            Label hint = Theme.Label("高 → 中 → 低排序 · 编号保持不变", 9, Theme.Muted, false);
             root.Controls.Add(hint, 0, 3);
         }
 
@@ -181,9 +189,10 @@ namespace TimeTrace
             taskRow.DeleteRequested += delegate { DeleteTask(projectId, taskId); };
             taskRow.CompletionChanged += delegate
             {
-                try { store.SetTaskCompleted(projectId, taskId, taskRow.Completed, DateTime.UtcNow); }
+                try { store.SetTaskCompleted(projectId, taskId, taskRow.Completed, DateTime.UtcNow, taskRow.PeriodStartDate); }
                 catch (Exception ex) { ShowError(ex); }
-                RefreshView();
+                RefreshRecurringPeriods(DateTime.UtcNow, true);
+                RefreshProjectRows(projectId);
             };
             return taskRow;
         }
@@ -258,6 +267,7 @@ namespace TimeTrace
                         taskRow = CreateTaskRow(project, task, scale);
                         group.AddRow(taskRow);
                     }
+                    else taskRow.RefreshTaskState();
                     if (group.Controls.GetChildIndex(taskRow) != index) group.Controls.SetChildIndex(taskRow, index);
                     index++;
                 }
@@ -283,6 +293,43 @@ namespace TimeTrace
                 foreach (HierarchyRow row in group.Controls.OfType<HierarchyRow>()) row.RefreshDeadline(nowUtc);
         }
 
+        internal bool RefreshRecurringPeriods(DateTime nowUtc, bool force)
+        {
+            if (IsDisposed || refreshing || openDialogs > 0) return false;
+            string day = DataStore.GetCurrentTaskPeriodStart(TaskRecurrence.Daily, nowUtc);
+            if (!force && (checkedPeriodDay == day || nowUtc < nextPeriodRetryUtc)) return true;
+            try
+            {
+                bool periodChanged = checkedPeriodDay != day;
+                bool changed = store.AdvanceRecurringTasks(nowUtc);
+                checkedPeriodDay = day;
+                nextPeriodRetryUtc = DateTime.MinValue;
+                hint.Text = "高 → 中 → 低排序 · 编号保持不变";
+                hint.ForeColor = Theme.Muted;
+                if ((changed || periodChanged) && rows.Controls.OfType<ProjectGroup>().Any()) RefreshProjectRows(null);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                nextPeriodRetryUtc = nowUtc.AddMinutes(1);
+                hint.Text = "重复任务切换未保存，请检查 Data 文件夹写入权限后重试。";
+                hint.ForeColor = Theme.Danger;
+                if (force) ShowError(ex);
+                return false;
+            }
+        }
+
+        private DialogResult ShowTaskDialog(Form dialog)
+        {
+            openDialogs++;
+            try { return dialog.ShowDialog(FindForm()); }
+            finally
+            {
+                openDialogs--;
+                RefreshRecurringPeriods(DateTime.UtcNow, false);
+            }
+        }
+
         protected override void Dispose(bool disposing)
         {
             if (disposing) deadlineTimer.Dispose();
@@ -304,11 +351,12 @@ namespace TimeTrace
 
         private void AddTask(string projectId)
         {
+            if (!RefreshRecurringPeriods(DateTime.UtcNow, true)) return;
             TaskProject project = store.Data.Projects.FirstOrDefault(p => p.Id == projectId);
             if (project == null) { RefreshView(); return; }
-            using (HierarchyEditDialog dialog = new HierarchyEditDialog("添加子任务 · 项目 " + project.Number, "子任务名称", "", 160, TaskPriority.Normal, null,
-                delegate(string title, TaskPriority priority, DateTime? dueUtc) { store.AddTask(projectId, title, priority, dueUtc, DateTime.UtcNow); }))
-                if (dialog.ShowDialog(FindForm()) == DialogResult.OK)
+            using (HierarchyEditDialog dialog = new HierarchyEditDialog("添加子任务 · 项目 " + project.Number, "子任务名称", "", 160, TaskPriority.Normal, null, TaskRecurrence.None, true,
+                delegate(string title, TaskPriority priority, DateTime? dueUtc, TaskRecurrence recurrence) { store.AddTask(projectId, title, priority, dueUtc, recurrence, DateTime.UtcNow); }))
+                if (ShowTaskDialog(dialog) == DialogResult.OK)
                 {
                     RefreshAfterTaskAdded(projectId);
                 }
@@ -325,12 +373,13 @@ namespace TimeTrace
 
         private void EditTask(string projectId, string taskId)
         {
+            if (!RefreshRecurringPeriods(DateTime.UtcNow, true)) return;
             TaskProject project = store.Data.Projects.FirstOrDefault(p => p.Id == projectId);
             ProjectTask task = project == null ? null : project.Tasks.FirstOrDefault(t => t.Id == taskId);
             if (task == null) { RefreshView(); return; }
-            using (HierarchyEditDialog dialog = new HierarchyEditDialog("编辑子任务 " + project.Number + "." + task.Number, "子任务名称", task.Title, 160, task.Priority, task.DueUtc,
-                delegate(string title, TaskPriority priority, DateTime? dueUtc) { store.UpdateTask(projectId, taskId, title, priority, dueUtc); }))
-                if (dialog.ShowDialog(FindForm()) == DialogResult.OK) RefreshView();
+            using (HierarchyEditDialog dialog = new HierarchyEditDialog("编辑子任务 " + project.Number + "." + task.Number, "子任务名称", task.Title, 160, task.Priority, task.DueUtc, task.Recurrence, false,
+                delegate(string title, TaskPriority priority, DateTime? dueUtc, TaskRecurrence recurrence) { store.UpdateTask(projectId, taskId, title, priority, dueUtc); }))
+                if (ShowTaskDialog(dialog) == DialogResult.OK) RefreshView();
         }
 
         private void DeleteProject(string projectId)
@@ -344,22 +393,25 @@ namespace TimeTrace
 
         private void UpdateProgress(string projectId, string taskId)
         {
+            if (!RefreshRecurringPeriods(DateTime.UtcNow, true)) return;
             TaskProject project = store.Data.Projects.FirstOrDefault(p => p.Id == projectId);
             ProjectTask task = project == null ? null : project.Tasks.FirstOrDefault(t => t.Id == taskId);
             if (task == null) { RefreshView(); return; }
+            string expectedPeriod = task.PeriodStartDate;
             using (TaskProgressDialog dialog = new TaskProgressDialog(project, task,
-                delegate(int percent, string note) { store.UpdateTaskProgress(projectId, taskId, percent, note, DateTime.UtcNow); }))
-                if (dialog.ShowDialog(FindForm()) == DialogResult.OK) RefreshView();
+                delegate(int percent, string note) { store.UpdateTaskProgress(projectId, taskId, percent, note, DateTime.UtcNow, expectedPeriod); }))
+                if (ShowTaskDialog(dialog) == DialogResult.OK) RefreshProjectRows(projectId);
         }
 
         private void ShowTaskDetails(string projectId, string taskId)
         {
+            if (!RefreshRecurringPeriods(DateTime.UtcNow, true)) return;
             TaskProject project = store.Data.Projects.FirstOrDefault(p => p.Id == projectId);
             ProjectTask task = project == null ? null : project.Tasks.FirstOrDefault(t => t.Id == taskId);
             if (task == null) { RefreshView(); return; }
             using (TaskDetailsDialog dialog = new TaskDetailsDialog(project, task))
             {
-                if (dialog.ShowDialog(FindForm()) != DialogResult.OK) return;
+                if (ShowTaskDialog(dialog) != DialogResult.OK) return;
                 if (dialog.RequestedAction == TaskDetailAction.Edit) EditTask(projectId, taskId);
                 else if (dialog.RequestedAction == TaskDetailAction.UpdateProgress) UpdateProgress(projectId, taskId);
             }
@@ -441,6 +493,7 @@ namespace TimeTrace
     {
         private readonly Label number = new Label();
         private readonly Label title = new InlineTaskLabel();
+        private readonly Label recurrence = new Label();
         private readonly Label deadline = new Label();
         private readonly Label subtitle = new InlineTaskLabel();
         private readonly Label priority = new Label();
@@ -456,6 +509,7 @@ namespace TimeTrace
         private double progress;
         private readonly TaskProject project;
         private readonly ProjectTask task;
+        private bool synchronizing;
         public event EventHandler EditRequested;
         public event EventHandler DetailsRequested;
         public event EventHandler AddRequested;
@@ -465,11 +519,13 @@ namespace TimeTrace
         public event EventHandler ProgressRequested;
         public bool Completed { get { return check.Checked; } }
         internal string TaskId { get { return task == null ? null : task.Id; } }
+        internal string PeriodStartDate { get; private set; }
 
         public HierarchyRow(TaskProject project, ProjectTask task, bool expanded, float dpiScale)
         {
             this.project = project;
             this.task = task;
+            PeriodStartDate = task == null ? null : task.PeriodStartDate;
             scale = dpiScale;
             isProject = task == null;
             DoubleBuffered = true;
@@ -497,6 +553,13 @@ namespace TimeTrace
             title.TextAlign = ContentAlignment.MiddleLeft;
             title.AutoEllipsis = true;
             title.UseMnemonic = false;
+            recurrence.Font = Theme.Font(8, false);
+            recurrence.ForeColor = Theme.Accent;
+            recurrence.BackColor = Theme.Pale;
+            recurrence.TextAlign = ContentAlignment.MiddleCenter;
+            recurrence.Text = isProject || task.Recurrence == TaskRecurrence.None ? "" : task.Recurrence == TaskRecurrence.Daily ? "每日" : "每周";
+            recurrence.AccessibleName = recurrence.Text.Length == 0 ? "" : recurrence.Text + "重复任务";
+            hints.SetToolTip(recurrence, isProject || task.Recurrence == TaskRecurrence.None ? "" : task.Recurrence == TaskRecurrence.Daily ? "每日凌晨 3 点开始新周期，历史保留" : "每周一凌晨 3 点开始新周期，历史保留");
             deadline.Font = Theme.Font(9, false);
             deadline.ForeColor = Theme.Muted;
             deadline.TextAlign = ContentAlignment.MiddleLeft;
@@ -524,7 +587,7 @@ namespace TimeTrace
             hints.SetToolTip(title, title.Text);
             hints.SetToolTip(priority, "优先级：" + priority.Text);
             hints.SetToolTip(number, number.Text);
-            foreach (Control editable in new Control[] { number, title, deadline, priority })
+            foreach (Control editable in new Control[] { number, title, recurrence, deadline, priority })
             {
                 editable.Cursor = Cursors.Hand;
                 editable.DoubleClick += delegate { RequestOpen(); };
@@ -559,7 +622,7 @@ namespace TimeTrace
             check.FlatAppearance.CheckedBackColor = Theme.Pale;
             check.Cursor = Cursors.Hand;
             check.AccessibleName = "完成子任务 " + number.Text + " " + title.Text;
-            check.CheckedChanged += delegate { if (CompletionChanged != null) CompletionChanged(this, EventArgs.Empty); };
+            check.CheckedChanged += delegate { if (!synchronizing && CompletionChanged != null) CompletionChanged(this, EventArgs.Empty); };
             Controls.Add(isProject ? (Control)expand : check);
             more.Text = "···";
             more.Ghost = true;
@@ -593,6 +656,37 @@ namespace TimeTrace
             RefreshDeadline(DateTime.UtcNow);
         }
 
+        public void RefreshTaskState()
+        {
+            if (isProject) return;
+            synchronizing = true;
+            try
+            {
+                PeriodStartDate = task.PeriodStartDate;
+                check.Checked = task.IsCompleted;
+                FontStyle style = task.IsCompleted ? FontStyle.Strikeout : FontStyle.Regular;
+                if (title.Font.Style != style)
+                {
+                    Font old = title.Font;
+                    title.Font = new Font("Microsoft YaHei UI", 10, style);
+                    old.Dispose();
+                }
+                progress = task.ProgressPercent / 100.0;
+                state.Text = task.ProgressPercent + "%";
+                state.AccessibleName = "子任务进度 " + state.Text;
+                subtitle.Text = "暂无进展";
+                if (task.ProgressUpdates.Count > 0)
+                {
+                    TaskProgressUpdate latest = task.ProgressUpdates[task.ProgressUpdates.Count - 1];
+                    string note = String.IsNullOrWhiteSpace(latest.Note) ? "进度更新为 " + latest.ProgressPercent + "%" : latest.Note;
+                    subtitle.Text = note.Replace("\r\n", " ").Replace("\r", " ").Replace("\n", " ").Replace("\t", " ");
+                }
+                subtitle.AccessibleName = "最新进展：" + subtitle.Text;
+                RefreshDeadline(DateTime.UtcNow);
+            }
+            finally { synchronizing = false; }
+        }
+
         public void RefreshDeadline(DateTime nowUtc)
         {
             DateTime? dueUtc = isProject ? project.DueUtc : task.DueUtc;
@@ -604,13 +698,14 @@ namespace TimeTrace
             {
                 DateTime local = dueUtc.Value.ToLocalTime();
                 dueText = local.ToString("yyyy-MM-dd");
-                fullDueText = "计划完成日期 " + local.ToString("yyyy-MM-dd");
+                fullDueText = (!isProject && task.Recurrence != TaskRecurrence.None ? "本期日期 " : "计划完成日期 ") + local.ToString("yyyy-MM-dd");
             }
             bool changed = deadline.Text != dueText;
             deadline.Text = dueText;
             deadline.AccessibleName = fullDueText;
             deadline.ForeColor = overdue ? Theme.Danger : Theme.Muted;
             AccessibleName = (isProject ? "项目 " : "子任务 ") + number.Text + " " + title.Text + "，" + priority.Text + "优先级，" + state.Text +
+                (recurrence.Text.Length == 0 ? "" : "，" + recurrence.Text + "重复") +
                 (dueUtc.HasValue ? "，" + fullDueText : "") + (overdue ? "，已超期" : "");
             hints.SetToolTip(deadline, fullDueText + (overdue ? " · 已超期" : ""));
             if (changed) LayoutChildren();
@@ -642,15 +737,18 @@ namespace TimeTrace
             int priorityLeft = Math.Max(0, stateLeft - Px(10) - Px(28));
             int right = Math.Max(left, priorityLeft - Px(12));
             int contentWidth = right - left;
+            int recurrenceWidth = recurrence.Text.Length == 0 ? 0 : Px(32);
+            int recurrenceGap = recurrenceWidth == 0 ? 0 : Px(6);
             int dateGap = deadline.Text.Length == 0 ? 0 : Px(10);
             int dateWidth = deadline.Text.Length == 0 ? 0 : Math.Min(TextRenderer.MeasureText(deadline.Text, deadline.Font).Width + Px(2), Math.Max(0, contentWidth - Px(40)));
-            int afterDate = Math.Max(0, contentWidth - dateWidth - dateGap - Px(12));
+            int afterDate = Math.Max(0, contentWidth - dateWidth - dateGap - recurrenceWidth - recurrenceGap - Px(12));
             int summaryReserve = Math.Min(Px(130), afterDate / 3);
             int titleLimit = Math.Min(Px(240), Math.Max(0, afterDate - summaryReserve));
             int titleWidth = Math.Min(titleLimit, TextRenderer.MeasureText(title.Text, title.Font).Width + Px(2));
-            int dateLeft = left + titleWidth + dateGap;
+            int dateLeft = left + titleWidth + recurrenceGap + recurrenceWidth + dateGap;
             int summaryLeft = dateLeft + dateWidth + Px(12);
             title.SetBounds(left, top, titleWidth, Px(28));
+            recurrence.SetBounds(left + titleWidth + recurrenceGap, (Height - Px(20)) / 2, recurrenceWidth, Px(20));
             deadline.SetBounds(dateLeft, top, dateWidth, Px(28));
             subtitle.SetBounds(summaryLeft, top, Math.Max(0, right - summaryLeft), Px(28));
             priority.SetBounds(priorityLeft, (Height - Px(22)) / 2, Px(28), Px(22));
@@ -679,7 +777,7 @@ namespace TimeTrace
             if (disposing)
             {
                 menu.Dispose(); hints.Dispose();
-                number.Font.Dispose(); title.Font.Dispose(); deadline.Font.Dispose(); subtitle.Font.Dispose(); priority.Font.Dispose(); state.Font.Dispose();
+                number.Font.Dispose(); title.Font.Dispose(); recurrence.Font.Dispose(); deadline.Font.Dispose(); subtitle.Font.Dispose(); priority.Font.Dispose(); state.Font.Dispose();
                 if (isProject) check.Dispose(); else expand.Dispose();
             }
             base.Dispose(disposing);
@@ -698,20 +796,28 @@ namespace TimeTrace
     internal sealed class HierarchyEditDialog : Form
     {
         public HierarchyEditDialog(string title, string fieldName, string initial, int maximum, TaskPriority initialPriority, DateTime? initialDueUtc, Action<string, TaskPriority, DateTime?> saveValue)
+            : this(title, fieldName, initial, maximum, initialPriority, initialDueUtc, null, false,
+                delegate(string value, TaskPriority priority, DateTime? due, TaskRecurrence recurrence) { saveValue(value, priority, due); }) { }
+
+        public HierarchyEditDialog(string title, string fieldName, string initial, int maximum, TaskPriority initialPriority, DateTime? initialDueUtc,
+            TaskRecurrence? initialRecurrence, bool allowRecurrenceChange, Action<string, TaskPriority, DateTime?, TaskRecurrence> saveValue)
         {
             SuspendLayout();
             Text = title;
             Theme.StyleDialog(this);
             AutoScaleDimensions = new SizeF(96, 96);
             AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(540, 410);
+            bool showRecurrence = initialRecurrence.HasValue;
+            ClientSize = new Size(540, showRecurrence ? 490 : 410);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             StartPosition = FormStartPosition.CenterParent;
             ShowInTaskbar = false;
             MinimizeBox = false; MaximizeBox = false;
-            TableLayoutPanel root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 7, Padding = new Padding(24) };
+            TableLayoutPanel root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = showRecurrence ? 8 : 7, Padding = new Padding(24) };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            foreach (int height in new[] { 44, 28, 48, 56, 72 }) root.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+            foreach (int height in new[] { 44, 28, 48, 56 }) root.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+            if (showRecurrence) root.RowStyles.Add(new RowStyle(SizeType.Absolute, 80));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 72));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
             root.Controls.Add(Theme.Label(title, 18, Theme.Ink, true), 0, 0);
@@ -731,12 +837,31 @@ namespace TimeTrace
             priority.SelectedIndex = initialPriority == TaskPriority.High ? 0 : initialPriority == TaskPriority.Low ? 2 : 1;
             priorityRow.Controls.Add(priority, 1, 0);
             root.Controls.Add(priorityRow, 0, 3);
+            ComboBox recurrence = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = new Padding(0, 4, 0, 4), AccessibleName = "任务重复频率", Enabled = allowRecurrenceChange };
+            Theme.StyleComboBox(recurrence);
+            recurrence.Items.AddRange(new object[] { "一次性（默认）", "每日", "每周" });
+            recurrence.SelectedIndex = (int)(initialRecurrence ?? TaskRecurrence.None);
+            Label repeatHelp = Theme.Label("", 9, Theme.Muted, false);
+            if (showRecurrence)
+            {
+                TableLayoutPanel repeatRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, Margin = Padding.Empty };
+                repeatRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 132));
+                repeatRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+                repeatRow.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
+                repeatRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+                repeatRow.Controls.Add(Theme.Label("重复", 10, Theme.Ink, false), 0, 0);
+                repeatRow.Controls.Add(recurrence, 1, 0);
+                repeatRow.Controls.Add(repeatHelp, 0, 1);
+                repeatRow.SetColumnSpan(repeatHelp, 2);
+                root.Controls.Add(repeatRow, 0, 4);
+            }
             TableLayoutPanel dueRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, Margin = Padding.Empty };
             dueRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 132));
             dueRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             dueRow.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
             dueRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            dueRow.Controls.Add(Theme.Label("计划完成日期", 10, Theme.Ink, false), 0, 0);
+            Label dueCaption = Theme.Label("计划完成日期", 10, Theme.Ink, false);
+            dueRow.Controls.Add(dueCaption, 0, 0);
             DateTimePicker due = new DateTimePicker { Format = DateTimePickerFormat.Custom, CustomFormat = "yyyy-MM-dd", ShowCheckBox = true, Dock = DockStyle.Fill, Margin = new Padding(0, 5, 0, 0), Font = Theme.Font(10, false), AccessibleName = "计划完成日期" };
             Theme.StyleDatePicker(due);
             DateTime initialLocal = initialDueUtc.HasValue ? initialDueUtc.Value.ToLocalTime().Date : DateTime.Today;
@@ -744,10 +869,47 @@ namespace TimeTrace
             due.Checked = initialDueUtc.HasValue;
             DateTime initialDisplayedDue = due.Value.Date;
             dueRow.Controls.Add(due, 1, 0);
-            dueRow.Controls.Add(Theme.Label("取消勾选表示不设置", 9, Theme.Muted, false), 1, 1);
-            root.Controls.Add(dueRow, 0, 4);
+            Label dueHelp = Theme.Label("取消勾选表示不设置", 9, Theme.Muted, false);
+            dueRow.Controls.Add(dueHelp, 1, 1);
+            DateTime oneTimeDraftDate = initialDisplayedDue;
+            bool oneTimeDraftChecked = initialDueUtc.HasValue;
+            TaskRecurrence previousChoice = initialRecurrence ?? TaskRecurrence.None;
+            Action updateRepeatControls = delegate
+            {
+                TaskRecurrence choice = (TaskRecurrence)recurrence.SelectedIndex;
+                if (previousChoice == TaskRecurrence.None && choice != TaskRecurrence.None)
+                {
+                    oneTimeDraftDate = due.Value.Date;
+                    oneTimeDraftChecked = due.Checked;
+                }
+                bool repeating = choice != TaskRecurrence.None;
+                due.Enabled = !repeating;
+                dueCaption.Text = repeating ? "周期截止日期" : "计划完成日期";
+                dueHelp.Text = repeating ? "随当前周期自动确定" : "取消勾选表示不设置";
+                repeatHelp.Text = choice == TaskRecurrence.None ? "一次性任务，完成状态不会自动重置。" :
+                    choice == TaskRecurrence.Daily ? "每日凌晨 3 点开始新周期，历史完成情况保留。" : "每周一凌晨 3 点开始新周期，历史完成情况保留。";
+                if (!allowRecurrenceChange && showRecurrence) repeatHelp.Text += " 类型创建后固定。";
+                if (repeating)
+                {
+                    DateTime start = DateTime.ParseExact(DataStore.GetCurrentTaskPeriodStart(choice, DateTime.UtcNow), "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+                    DateTime end = choice == TaskRecurrence.Weekly ? start.AddDays(6) : start;
+                    due.Value = end < due.MinDate ? due.MinDate : end > due.MaxDate ? due.MaxDate : end;
+                    due.Checked = true;
+                }
+                else
+                {
+                    due.Value = oneTimeDraftDate;
+                    due.Checked = oneTimeDraftChecked;
+                }
+                previousChoice = choice;
+            };
+            recurrence.SelectedIndexChanged += delegate { updateRepeatControls(); };
+            updateRepeatControls();
+            if (!showRecurrence) Disposed += delegate { recurrence.Dispose(); repeatHelp.Dispose(); };
+            int dueIndex = showRecurrence ? 5 : 4;
+            root.Controls.Add(dueRow, 0, dueIndex);
             Label error = Theme.Label("", 9, Theme.Danger, false);
-            root.Controls.Add(error, 0, 5);
+            root.Controls.Add(error, 0, dueIndex + 1);
             TableLayoutPanel buttons = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = Padding.Empty };
             buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 104));
@@ -770,12 +932,14 @@ namespace TimeTrace
                     {
                         dueUtc = due.Checked ? (DateTime?)DeadlineForDate(due.Value) : null;
                     }
-                    saveValue(value, rank, dueUtc); DialogResult = DialogResult.OK; Close();
+                    TaskRecurrence repeat = (TaskRecurrence)recurrence.SelectedIndex;
+                    if (repeat != TaskRecurrence.None) dueUtc = initialDueUtc;
+                    saveValue(value, rank, dueUtc, repeat); DialogResult = DialogResult.OK; Close();
                 }
                 catch (Exception ex) { error.Text = "保存失败：" + ex.Message; }
             };
             buttons.Controls.Add(cancel, 1, 0); buttons.Controls.Add(save, 2, 0);
-            root.Controls.Add(buttons, 0, 6);
+            root.Controls.Add(buttons, 0, dueIndex + 2);
             Controls.Add(root);
             AcceptButton = save; CancelButton = cancel;
             Shown += delegate { input.Focus(); input.SelectAll(); };

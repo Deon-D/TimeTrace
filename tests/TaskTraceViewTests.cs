@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -93,6 +94,33 @@ internal static class TaskTraceViewTests
     private static void CheckSame(Control previous, Control current, string description)
     {
         Check(Object.ReferenceEquals(previous, current) && !previous.IsDisposed, description);
+    }
+
+    private static IEnumerable<Control> Descendants(Control parent)
+    {
+        foreach (Control child in parent.Controls)
+        {
+            yield return child;
+            foreach (Control nested in Descendants(child)) yield return nested;
+        }
+    }
+
+    private static T Named<T>(Control parent, string accessibleName) where T : Control
+    {
+        return Descendants(parent).OfType<T>().Single(c => c.AccessibleName == accessibleName);
+    }
+
+    private static DateTime LocalUtc(DateTime local)
+    {
+        return TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(local, DateTimeKind.Unspecified));
+    }
+
+    private static DateTime FutureMonday()
+    {
+        // Future periods cannot be advanced by the constructor's real clock.
+        DateTime day = DateTime.Today.AddDays(14);
+        while (day.DayOfWeek != DayOfWeek.Monday) day = day.AddDays(1);
+        return day;
     }
 
     private static void CheckFirstTask(string root)
@@ -269,6 +297,257 @@ internal static class TaskTraceViewTests
         }
     }
 
+    private static void CheckRecurrenceEditor()
+    {
+        int saves = 0;
+        DateTime initialDue = LocalUtc(DateTime.Today.AddDays(4));
+        using (var dialog = new HierarchyEditDialog("New task", "Task name", "Task", 160,
+            TaskPriority.Normal, initialDue, TaskRecurrence.None, true,
+            delegate(string name, TaskPriority priority, DateTime? due, TaskRecurrence recurrence) { saves++; }))
+        {
+            ComboBox selector = Named<ComboBox>(dialog, "任务重复频率");
+            DateTimePicker due = Named<DateTimePicker>(dialog, "计划完成日期");
+            Check(selector.SelectedIndex == (int)TaskRecurrence.None && selector.Enabled, "new task defaults to a selectable one-time schedule");
+            Check(selector.Items.Cast<object>().Select(v => v.ToString()).SequenceEqual(new[] { "一次性（默认）", "每日", "每周" }), "editor offers one-time daily and weekly schedules");
+            Check(due.Enabled && due.Checked && due.Value.Date == initialDue.ToLocalTime().Date, "one-time task keeps its editable due date");
+            selector.SelectedIndex = (int)TaskRecurrence.Daily;
+            string day = DataStore.GetCurrentTaskPeriodStart(TaskRecurrence.Daily, DateTime.UtcNow);
+            Check(!due.Enabled && due.Checked && due.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) == day, "daily task uses the current period date and disables manual due-date editing");
+            Check(Descendants(dialog).OfType<Label>().Any(l => l.Text.Contains("每日凌晨 3 点")), "daily editor explains the 03:00 reset");
+            selector.SelectedIndex = (int)TaskRecurrence.Weekly;
+            DateTime week = DateTime.ParseExact(DataStore.GetCurrentTaskPeriodStart(TaskRecurrence.Weekly, DateTime.UtcNow), "yyyy-MM-dd", CultureInfo.InvariantCulture);
+            Check(!due.Enabled && due.Checked && due.Value.Date == week.AddDays(6), "weekly task shows its automatic Sunday period date");
+            Check(Descendants(dialog).OfType<Label>().Any(l => l.Text.Contains("每周一凌晨 3 点")), "weekly editor explains its Monday 03:00 reset");
+            selector.SelectedIndex = (int)TaskRecurrence.None;
+            Check(due.Enabled && due.Checked && due.Value.Date == initialDue.ToLocalTime().Date, "returning to one-time restores the original due date");
+            Check(saves == 0, "changing recurrence controls does not save a task");
+        }
+
+        foreach (TaskRecurrence choice in new[] { TaskRecurrence.None, TaskRecurrence.Daily, TaskRecurrence.Weekly })
+        {
+            TaskRecurrence? savedChoice = null;
+            string savedTitle = null;
+            DateTime? savedDue = initialDue;
+            using (var dialog = new HierarchyEditDialog("New task", "Task name", "  Saved task  ", 160,
+                TaskPriority.Normal, null, TaskRecurrence.None, true,
+                delegate(string name, TaskPriority priority, DateTime? due, TaskRecurrence recurrence)
+                { savedTitle = name; savedDue = due; savedChoice = recurrence; }))
+            {
+                Named<ComboBox>(dialog, "任务重复频率").SelectedIndex = (int)choice;
+                if (choice == TaskRecurrence.None)
+                    Check(Named<DateTimePicker>(dialog, "计划完成日期").Enabled && !Named<DateTimePicker>(dialog, "计划完成日期").Checked, "new one-time task can omit its date");
+                // Invoke the button event in-process; never show or automate a desktop dialog.
+                typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic)
+                    .Invoke((Control)dialog.AcceptButton, new object[] { EventArgs.Empty });
+                Check(savedChoice == choice && savedTitle == "Saved task", "save passes the chosen recurrence and trimmed name: " + choice);
+                Check(savedDue == null, "recurrence save does not invent a user-selected deadline: " + choice);
+            }
+        }
+
+        using (var dialog = new HierarchyEditDialog("Edit task", "Task name", "Existing", 160,
+            TaskPriority.Normal, initialDue, TaskRecurrence.Weekly, false,
+            delegate(string name, TaskPriority priority, DateTime? due, TaskRecurrence recurrence) { saves++; }))
+        {
+            Check(!Named<ComboBox>(dialog, "任务重复频率").Enabled, "editing an existing task cannot change its recurrence type");
+            Check(!Named<DateTimePicker>(dialog, "计划完成日期").Enabled, "editing a weekly task keeps its due date automatic");
+        }
+        using (var dialog = new HierarchyEditDialog("Project", "Project name", "Existing", 80,
+            TaskPriority.Normal, null, delegate(string name, TaskPriority priority, DateTime? due) { saves++; }))
+            Check(!Descendants(dialog).Any(c => c.AccessibleName == "任务重复频率"), "project editor has no subtask recurrence selector");
+    }
+
+    private static void CheckRecurringRollover(string root)
+    {
+        var store = new DataStore(Path.Combine(root, "recurring-rollover"));
+        DateTime monday = FutureMonday();
+        DateTime created = LocalUtc(monday.AddHours(4));
+        TaskProject project = store.AddProject("Recurring", created);
+        ProjectTask daily = store.AddTask(project.Id, "Daily task", TaskPriority.High, null, TaskRecurrence.Daily, created);
+        ProjectTask weekly = store.AddTask(project.Id, "Weekly task", TaskPriority.Normal, null, TaskRecurrence.Weekly, created);
+        ProjectTask once = store.AddTask(project.Id, "One-time task", TaskPriority.Low, null, TaskRecurrence.None, created);
+        store.UpdateTaskProgress(project.Id, daily.Id, 100, "Daily completed note", created.AddMinutes(1));
+        store.UpdateTaskProgress(project.Id, weekly.Id, 100, "Weekly completed note", created.AddMinutes(1));
+        store.UpdateTaskProgress(project.Id, once.Id, 100, "One-time completed note", created.AddMinutes(1));
+        TaskProject other = store.AddProject("Unrelated", created);
+        for (int i = 0; i < 12; i++) store.AddTask(other.Id, "Unrelated " + i, created);
+        using (var fixture = new ViewFixture(store))
+        {
+            ProjectGroup group = fixture.Group(project.Id);
+            HierarchyRow header = Header(group);
+            HierarchyRow dailyRow = TaskRow(group, daily.Id);
+            HierarchyRow weeklyRow = TaskRow(group, weekly.Id);
+            HierarchyRow onceRow = TaskRow(group, once.Id);
+            ProjectGroup otherGroup = fixture.Group(other.Id);
+            HierarchyRow otherRow = TaskRow(otherGroup, other.Tasks[0].Id);
+            string number = Field<Label>(dailyRow, "number").Text;
+            Check(Field<Label>(dailyRow, "recurrence").Text == "每日" && dailyRow.AccessibleName.Contains("每日重复"), "daily row exposes its recurrence label");
+            Check(Field<Label>(weeklyRow, "recurrence").Text == "每周" && weeklyRow.AccessibleName.Contains("每周重复"), "weekly row exposes its recurrence label");
+            Check(Field<Label>(onceRow, "recurrence").Text == "", "one-time row has no repeating badge");
+            Check(dailyRow.Completed && Field<Label>(dailyRow, "subtitle").Text == "Daily completed note", "daily row starts completed with its current note");
+
+            int completionEvents = 0;
+            // Replace the persistence subscriber with a spy so a regression fails
+            // without opening the application's error MessageBox in a headless run.
+            EventHandler spy = delegate { completionEvents++; };
+            FieldInfo changed = typeof(HierarchyRow).GetField("CompletionChanged", BindingFlags.Instance | BindingFlags.NonPublic);
+            changed.SetValue(dailyRow, spy);
+            changed.SetValue(weeklyRow, spy);
+            Check(fixture.View.RefreshRecurringPeriods(LocalUtc(monday.AddDays(1).AddHours(3).AddSeconds(-1)), true), "period refresh succeeds before the daily boundary");
+            Check(dailyRow.Completed && daily.PeriodHistory.Count == 0, "daily UI remains completed at 02:59:59");
+            fixture.Rows.AutoScrollPosition = new Point(0, 90);
+            Point scroll = fixture.Rows.AutoScrollPosition;
+            Check(scroll.Y < 0, "recurring fixture has a scroll position to preserve");
+            Check(fixture.View.RefreshRecurringPeriods(LocalUtc(monday.AddDays(1).AddHours(3)), false), "daily boundary refresh succeeds");
+            fixture.Layout();
+            CheckSame(group, fixture.Group(project.Id), "daily rollover keeps project card");
+            CheckSame(header, Header(group), "daily rollover keeps project header");
+            CheckSame(dailyRow, TaskRow(group, daily.Id), "daily rollover keeps task control identity");
+            CheckSame(weeklyRow, TaskRow(group, weekly.Id), "daily rollover keeps weekly task identity");
+            CheckSame(otherRow, TaskRow(otherGroup, other.Tasks[0].Id), "daily rollover keeps unrelated task identity");
+            Check(fixture.Rows.AutoScrollPosition == scroll, "daily rollover preserves scroll position");
+            Check(!dailyRow.Completed && Field<Label>(dailyRow, "state").Text == "0%", "daily rollover clears checkbox and displayed progress");
+            Check(Field<Label>(dailyRow, "subtitle").Text == "暂无进展" && daily.ProgressUpdates.Count == 0, "daily rollover clears previous note without fabricating an update");
+            Check(Field<Label>(dailyRow, "title").Font.Style == FontStyle.Regular, "daily rollover removes completion strikethrough");
+            Check(dailyRow.PeriodStartDate == daily.PeriodStartDate && Field<Label>(dailyRow, "number").Text == number, "daily rollover updates period token while keeping task number");
+            Check(daily.PeriodHistory.Count == 1 && daily.PeriodHistory[0].ProgressUpdates.Count == 1, "daily rollover archives exactly the prior recorded update");
+            Check(weeklyRow.Completed && onceRow.Completed, "daily rollover preserves weekly and one-time completion");
+            Check(Field<Label>(header, "subtitle").Text == "2 / 3 项已完成", "daily rollover refreshes project completion count");
+            Check(completionEvents == 0, "programmatic checkbox reset does not fire a user completion event");
+            string persisted = File.ReadAllText(store.FilePath);
+            Check(fixture.View.RefreshRecurringPeriods(LocalUtc(monday.AddDays(1).AddHours(4)), false), "same-period refresh succeeds");
+            Check(File.ReadAllText(store.FilePath) == persisted && daily.PeriodHistory.Count == 1, "same-period refresh does not write or archive again");
+
+            Check(fixture.View.RefreshRecurringPeriods(LocalUtc(monday.AddDays(7).AddHours(3).AddSeconds(-1)), true), "period refresh succeeds before weekly boundary");
+            Check(weeklyRow.Completed && weekly.PeriodHistory.Count == 0, "weekly UI remains completed on Monday at 02:59:59");
+            Check(fixture.View.RefreshRecurringPeriods(LocalUtc(monday.AddDays(7).AddHours(3)), false), "weekly boundary refresh succeeds");
+            fixture.Layout();
+            CheckSame(weeklyRow, TaskRow(group, weekly.Id), "weekly rollover keeps task control identity");
+            Check(!weeklyRow.Completed && Field<Label>(weeklyRow, "state").Text == "0%", "weekly rollover clears checkbox and progress");
+            Check(Field<Label>(weeklyRow, "subtitle").Text == "暂无进展" && weekly.ProgressUpdates.Count == 0, "weekly rollover clears its old note without fake updates");
+            Check(weekly.PeriodHistory.Count == 1 && weekly.PeriodHistory[0].ProgressUpdates.Count == 1, "weekly rollover retains its previous completion history");
+            Check(onceRow.Completed && once.ProgressUpdates.Count == 1, "weekly rollover never resets a one-time task");
+            Check(completionEvents == 0, "daily and weekly synchronization does not invoke completion handlers");
+        }
+    }
+
+    private static void CheckRecurringCompletedFilter(string root)
+    {
+        var store = new DataStore(Path.Combine(root, "recurring-filter"));
+        DateTime monday = FutureMonday();
+        DateTime created = LocalUtc(monday.AddHours(4));
+        TaskProject project = store.AddProject("Filtered repeats", created);
+        ProjectTask daily = store.AddTask(project.Id, "Daily completed", TaskPriority.Normal, null, TaskRecurrence.Daily, created);
+        ProjectTask once = store.AddTask(project.Id, "One-time completed", created);
+        store.SetTaskCompleted(project.Id, daily.Id, true, created.AddMinutes(1));
+        store.SetTaskCompleted(project.Id, once.Id, true, created.AddMinutes(1));
+        using (var fixture = new ViewFixture(store))
+        {
+            fixture.SetFilter(2);
+            ProjectGroup group = fixture.Group(project.Id);
+            HierarchyRow header = Header(group);
+            HierarchyRow dailyRow = TaskRow(group, daily.Id);
+            HierarchyRow onceRow = TaskRow(group, once.Id);
+            Check(fixture.View.RefreshRecurringPeriods(LocalUtc(monday.AddDays(1).AddHours(3)), true), "rollover succeeds under completed-only filter");
+            fixture.Layout();
+            Check(Field<int>(fixture.View, "filter") == 2, "rollover preserves completed-only filter selection");
+            CheckSame(group, fixture.Group(project.Id), "filtered rollover keeps project card");
+            CheckSame(header, Header(group), "filtered rollover keeps project header");
+            CheckSame(onceRow, TaskRow(group, once.Id), "filtered rollover keeps unaffected completed row");
+            Check(dailyRow.IsDisposed && VisibleTaskIds(group).SequenceEqual(new[] { once.Id }), "new daily period disappears from completed-only results");
+            ActionButton[] filters = Field<ActionButton[]>(fixture.View, "filters");
+            Check(filters[1].Text == "未完成 1" && filters[2].Text == "已完成 1", "filtered rollover updates completion counters");
+            fixture.SetFilter(1);
+            Check(VisibleTaskIds(fixture.Group(project.Id)).SequenceEqual(new[] { daily.Id }), "new daily period appears under incomplete filter");
+        }
+    }
+
+    private static void CheckRecurringHistoryDialogs(string root)
+    {
+        var store = new DataStore(Path.Combine(root, "recurring-history"));
+        DateTime monday = FutureMonday();
+        DateTime created = LocalUtc(monday.AddHours(4));
+        TaskProject project = store.AddProject("History", created);
+        ProjectTask daily = store.AddTask(project.Id, "Daily history", TaskPriority.Normal, null, TaskRecurrence.Daily, created);
+        store.UpdateTaskProgress(project.Id, daily.Id, 100, "Finished first period\nFull archived detail", created.AddMinutes(1));
+        store.AdvanceRecurringTasks(LocalUtc(monday.AddDays(3).AddHours(3)));
+        store.UpdateTaskProgress(project.Id, daily.Id, 35, "Current period note", LocalUtc(monday.AddDays(3).AddHours(4)));
+        string text = TaskHistoryText.Build(daily, "empty");
+        Check(text.Contains("当前周期") && text.Contains(daily.PeriodStartDate) && text.Contains("未完成 · 35%"), "history shows current period and its current progress");
+        Check(text.Contains("已完成 · 100%") && text.Contains("Finished first period") && text.Contains("Full archived detail"), "history keeps completed period state and full multiline notes");
+        Check(text.Contains("未记录的周期") && text.Contains("2 天") && text.Contains("未计为完成"), "history explains skipped periods without counting them as completed");
+        Check(text.IndexOf("Current period note", StringComparison.Ordinal) < text.IndexOf("Finished first period", StringComparison.Ordinal), "history displays current period before archived periods");
+        int notes = daily.ProgressUpdates.Count;
+        int periods = daily.PeriodHistory.Count;
+        using (var details = new TaskDetailsDialog(project, daily))
+        {
+            TextBox history = Named<TextBox>(details, "完整进展历史，最新记录在前");
+            Check(history.ReadOnly && history.Multiline && history.Text == text, "task details expose complete read-only period history");
+            Check(Descendants(details).OfType<Label>().Any(l => l.Text.Contains("每日任务")), "task details identify daily recurrence");
+            Check(Descendants(details).OfType<Label>().Any(l => l.Text.Contains("03:00")), "task details explain the reset time");
+        }
+        int saved = 0;
+        using (var progress = new TaskProgressDialog(project, daily, delegate(int percent, string note) { saved++; }))
+        {
+            TextBox history = Named<TextBox>(progress, "只读进展历史");
+            Check(history.ReadOnly && history.Text == text, "progress editor exposes the same complete period history");
+            Check(Descendants(progress).OfType<Label>().Any(l => l.Text.Contains("正在更新：") && l.Text.Contains(daily.PeriodStartDate)), "progress editor identifies the period being edited");
+            Check(Named<NumericUpDown>(progress, "完成进度百分比").Value == 35, "progress editor uses the current period percentage");
+        }
+        Check(saved == 0 && daily.ProgressUpdates.Count == notes && daily.PeriodHistory.Count == periods, "opening details and progress editor does not write history");
+
+        ProjectTask once = store.AddTask(project.Id, "One-time history", created);
+        Check(TaskHistoryText.Build(once, "No history") == "No history", "empty one-time history retains its existing empty-state text");
+        store.UpdateTaskProgress(project.Id, once.Id, 40, "One-time note", created.AddMinutes(2));
+        string oneTimeText = TaskHistoryText.Build(once, "No history");
+        Check(oneTimeText.Contains("One-time note") && !oneTimeText.Contains("当前周期"), "one-time history does not gain repeating-period sections");
+    }
+
+    private static void CheckRecurringStartupWriteFailure(string root)
+    {
+        string directory = Path.Combine(root, "recurring-startup-write-failure");
+        var store = new DataStore(directory);
+        DateTime now = DateTime.UtcNow;
+        DateTime created = now.AddDays(-2);
+        TaskProject project = store.AddProject("Readable during write failure", created);
+        ProjectTask task = store.AddTask(project.Id, "Completed daily task", TaskPriority.Normal, null, TaskRecurrence.Daily, created);
+        store.UpdateTaskProgress(project.Id, task.Id, 100, "Keep this completed-period note", created.AddMinutes(1));
+        string previousPeriod = task.PeriodStartDate;
+        DateTime? previousCompletion = task.CompletedUtc;
+        byte[] saved = File.ReadAllBytes(store.FilePath);
+        ViewFixture fixture = null;
+        try
+        {
+            using (var locked = new FileStream(store.FilePath, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                fixture = new ViewFixture(store);
+                HierarchyRow row = TaskRow(fixture.Group(project.Id), task.Id);
+                Check(row.Completed && Field<Label>(row, "state").Text == "100%", "startup write failure still opens the completed task for reading");
+                Check(task.PeriodStartDate == previousPeriod && task.PeriodHistory.Count == 0, "failed startup rollover does not advance or archive the old period");
+                Check(task.IsCompleted && task.ProgressPercent == 100 && task.CompletedUtc == previousCompletion, "failed startup rollover preserves completion state");
+                Check(task.ProgressUpdates.Count == 1 && Field<Label>(row, "subtitle").Text == "Keep this completed-period note", "failed startup rollover preserves its progress note");
+                Label hint = Field<Label>(fixture.View, "hint");
+                Check(hint.Text.Contains("切换未保存") && hint.ForeColor == Theme.Danger, "failed startup rollover shows a nonmodal status message");
+                Check(Field<DateTime>(fixture.View, "nextPeriodRetryUtc") > now, "failed startup rollover schedules a later retry");
+            }
+            Check(File.ReadAllBytes(store.FilePath).SequenceEqual(saved), "failed startup rollover leaves saved data unchanged");
+            ProjectGroup group = fixture.Group(project.Id);
+            HierarchyRow previousRow = TaskRow(group, task.Id);
+            Check(fixture.View.RefreshRecurringPeriods(DateTime.UtcNow, true), "rollover succeeds after the file lock is released");
+            fixture.Layout();
+            CheckSame(group, fixture.Group(project.Id), "successful retry keeps the project card");
+            CheckSame(previousRow, TaskRow(group, task.Id), "successful retry keeps the task row");
+            Check(!previousRow.Completed && Field<Label>(previousRow, "state").Text == "0%", "successful retry starts the new period at zero");
+            Check(task.PeriodStartDate != previousPeriod && task.ProgressUpdates.Count == 0, "successful retry advances the period and clears only current progress");
+            Check(task.PeriodHistory.Count == 1 && task.PeriodHistory[0].ProgressPercent == 100 &&
+                task.PeriodHistory[0].ProgressUpdates.Single().Note == "Keep this completed-period note", "successful retry archives the original completed period exactly once");
+            Check(!Field<Label>(fixture.View, "hint").Text.Contains("切换未保存"), "successful retry clears the failure status");
+            ProjectTask reopened = new DataStore(directory).Data.Projects.Single().Tasks.Single();
+            Check(reopened.ProgressPercent == 0 && reopened.PeriodHistory.Count == 1 && reopened.PeriodHistory[0].ProgressPercent == 100,
+                "successful retry persists the new period and archived completion");
+        }
+        finally { if (fixture != null) fixture.Dispose(); }
+    }
+
     [STAThread]
     private static int Main(string[] args)
     {
@@ -285,6 +564,11 @@ internal static class TaskTraceViewTests
             CheckCollapseAndExpand(root);
             CheckFilters(root);
             CheckScrollPosition(root);
+            CheckRecurrenceEditor();
+            CheckRecurringRollover(root);
+            CheckRecurringCompletedFilter(root);
+            CheckRecurringHistoryDialogs(root);
+            CheckRecurringStartupWriteFailure(root);
             Console.WriteLine("TaskTraceViewTests: " + checks + " checks passed.");
             return 0;
         }

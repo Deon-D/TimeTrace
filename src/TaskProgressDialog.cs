@@ -1,8 +1,5 @@
 using System;
-using System.Collections.Generic;
 using System.Drawing;
-using System.Linq;
-using System.Text;
 using System.Windows.Forms;
 
 namespace TimeTrace
@@ -25,13 +22,15 @@ namespace TimeTrace
             if (saveValue == null) throw new ArgumentNullException("saveValue");
             this.saveValue = saveValue;
             initialPercentage = task.ProgressPercent;
+            bool recurring = task.Recurrence != TaskRecurrence.None;
+            int periodRowOffset = recurring ? 1 : 0;
 
             SuspendLayout();
             Text = "子任务进展 · " + project.Number + "." + task.Number;
             Theme.StyleDialog(this);
             AutoScaleDimensions = new SizeF(96, 96);
             AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(640, 700);
+            ClientSize = new Size(640, recurring ? 746 : 700);
             MinimumSize = new Size(580, 620);
             StartPosition = FormStartPosition.CenterParent;
             ShowInTaskbar = false;
@@ -40,11 +39,14 @@ namespace TimeTrace
 
             TableLayoutPanel root = new TableLayoutPanel
             {
-                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 10,
+                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 10 + periodRowOffset,
                 Padding = new Padding(24), Margin = Padding.Empty, AutoScroll = true
             };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            foreach (int height in new[] { 22, 44, 48, 28, 104, 24, 32, 30 })
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+            if (recurring) root.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
+            foreach (int height in new[] { 48, 28, 104, 24, 32, 30 })
                 root.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
@@ -60,6 +62,13 @@ namespace TimeTrace
             taskName.AccessibleName = "当前子任务 " + taskName.Text;
             hints.SetToolTip(taskName, taskName.Text);
             root.Controls.Add(taskName, 0, 1);
+            if (recurring)
+            {
+                string periodText = "正在更新：" + DataStore.GetTaskPeriodLabel(task);
+                Label period = Theme.Label(periodText + "\n" + TaskHistoryText.ResetRule(task.Recurrence), 9, Theme.Muted, false);
+                period.AccessibleName = period.Text;
+                root.Controls.Add(period, 0, 2);
+            }
 
             TableLayoutPanel progressRow = new TableLayoutPanel
             {
@@ -87,9 +96,9 @@ namespace TimeTrace
             percentage.ValueChanged += delegate { ClearError(); };
             progressRow.Controls.Add(percentage, 1, 0);
             progressRow.Controls.Add(Theme.Label("%", 10, Theme.Muted, false), 2, 0);
-            root.Controls.Add(progressRow, 0, 2);
+            root.Controls.Add(progressRow, 0, 2 + periodRowOffset);
 
-            root.Controls.Add(Theme.Label("本次进展说明", 10, Theme.Ink, true), 0, 3);
+            root.Controls.Add(Theme.Label("本次进展说明", 10, Theme.Ink, true), 0, 3 + periodRowOffset);
             note.Multiline = true;
             note.AcceptsReturn = true;
             note.AcceptsTab = false;
@@ -104,47 +113,28 @@ namespace TimeTrace
             note.TextChanged += delegate { ClearError(); };
             Card noteFrame = new Card { Dock = DockStyle.Fill, Padding = new Padding(12, 10, 12, 10), Margin = Padding.Empty };
             noteFrame.Controls.Add(note);
-            root.Controls.Add(noteFrame, 0, 4);
-            root.Controls.Add(Theme.Label("进度有变化时可不写说明；说明最多 2000 字。", 9, Theme.Muted, false), 0, 5);
+            root.Controls.Add(noteFrame, 0, 4 + periodRowOffset);
+            root.Controls.Add(Theme.Label("进度有变化时可不写说明；说明最多 2000 字。", 9, Theme.Muted, false), 0, 5 + periodRowOffset);
             error.AutoEllipsis = true;
             error.AccessibleName = "进展保存提示";
-            root.Controls.Add(error, 0, 6);
+            root.Controls.Add(error, 0, 6 + periodRowOffset);
 
-            List<TaskProgressUpdate> updates = task.ProgressUpdates ?? new List<TaskProgressUpdate>();
-            root.Controls.Add(Theme.Label("进展历史 · " + updates.Count + " 条", 10, Theme.Ink, true), 0, 7);
+            root.Controls.Add(Theme.Label(TaskHistoryText.Heading(task), 10, Theme.Ink, true), 0, 7 + periodRowOffset);
             TextBox history = new TextBox
             {
                 Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical,
                 WordWrap = true, Font = Theme.Font(10, false), BackColor = Theme.Surface,
-                ForeColor = updates.Count == 0 ? Theme.Muted : Theme.Ink,
+                ForeColor = !recurring && task.ProgressUpdates.Count == 0 ? Theme.Muted : Theme.Ink,
                 BorderStyle = BorderStyle.None, Dock = DockStyle.Fill,
                 Margin = Padding.Empty, MaxLength = Int32.MaxValue,
                 AccessibleName = "只读进展历史"
             };
-            if (updates.Count == 0)
-            {
-                history.Text = "还没有进展记录。\r\n\r\n保存进展后，这里会保留更新时间、百分比和说明。";
-            }
-            else
-            {
-                StringBuilder content = new StringBuilder();
-                // Reverse first so two updates with the same timestamp still show
-                // the most recently appended update first.
-                foreach (TaskProgressUpdate update in updates.AsEnumerable().Reverse().OrderByDescending(u => u.CreatedUtc))
-                {
-                    if (content.Length > 0) content.AppendLine().AppendLine();
-                    content.Append(update.CreatedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm"));
-                    content.Append("  ·  ").Append(update.ProgressPercent).AppendLine("%");
-                    string detail = String.IsNullOrWhiteSpace(update.Note) ? "更新进度" : update.Note;
-                    content.Append(detail.Replace("\r\n", "\n").Replace("\r", "\n").Replace("\n", Environment.NewLine));
-                }
-                history.Text = content.ToString();
-            }
+            history.Text = TaskHistoryText.Build(task, "还没有进展记录。\r\n\r\n保存进展后，这里会保留更新时间、百分比和说明。");
             history.SelectionStart = 0;
             history.SelectionLength = 0;
             Card historyFrame = new Card { Dock = DockStyle.Fill, Padding = new Padding(12), Margin = new Padding(0, 0, 0, 16) };
             historyFrame.Controls.Add(history);
-            root.Controls.Add(historyFrame, 0, 8);
+            root.Controls.Add(historyFrame, 0, 8 + periodRowOffset);
 
             TableLayoutPanel buttons = new TableLayoutPanel
             {
@@ -167,13 +157,13 @@ namespace TimeTrace
             save.Click += delegate { SaveProgress(); };
             buttons.Controls.Add(cancel, 1, 0);
             buttons.Controls.Add(save, 2, 0);
-            root.Controls.Add(buttons, 0, 9);
+            root.Controls.Add(buttons, 0, 9 + periodRowOffset);
             Controls.Add(root);
             // Deliberately omit AcceptButton: Enter in the note must insert a line.
             CancelButton = cancel;
             Shown += delegate
             {
-                root.AutoScrollMinSize = new Size(0, (int)Math.Round(600 * CurrentAutoScaleDimensions.Width / 96F));
+                root.AutoScrollMinSize = new Size(0, (int)Math.Round((recurring ? 646 : 600) * CurrentAutoScaleDimensions.Width / 96F));
                 note.Focus();
             };
             ResumeLayout(true);
