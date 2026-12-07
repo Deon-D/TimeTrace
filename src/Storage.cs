@@ -101,6 +101,14 @@ namespace TimeTrace
         public DateTime CreatedUtc;
     }
 
+    public class QuickNote
+    {
+        public string Id;
+        public string Content;
+        public DateTime CreatedUtc;
+        public DateTime UpdatedUtc;
+    }
+
     public class AppData
     {
         public int Version;
@@ -113,6 +121,7 @@ namespace TimeTrace
         public List<TaskProject> Projects = new List<TaskProject>();
         public int NextProjectNumber = 1;
         public bool AlwaysOnTop;
+        public List<QuickNote> Notes = new List<QuickNote>();
     }
 
     public sealed class DataStore
@@ -351,6 +360,38 @@ namespace TimeTrace
                 ValidateTaskActivityLink(running.TaskLink);
             }
             ValidateProjects(data.Projects, data.NextProjectNumber);
+            ValidateNotes(data.Notes);
+        }
+
+        private static bool IsValidNoteContent(string content)
+        {
+            return !String.IsNullOrWhiteSpace(content) && content.Length <= 10000 &&
+                !content.Any(c => Char.IsControl(c) && c != '\r' && c != '\n' && c != '\t');
+        }
+
+        private static string NoteContent(string content)
+        {
+            string result = (content ?? String.Empty).Trim();
+            if (!IsValidNoteContent(result))
+                throw new ArgumentException("随笔请输入 1 到 10000 个字符，可使用换行和制表符。", "content");
+            return result;
+        }
+
+        private static void ValidateNotes(List<QuickNote> notes)
+        {
+            if (notes == null) throw new InvalidDataException("随笔数据不完整。");
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            foreach (QuickNote note in notes)
+            {
+                if (note == null || !IsValidTaskText(note.Id, 128) || !ids.Add(note.Id) || !IsValidNoteContent(note.Content))
+                    throw new InvalidDataException("随笔数据无效；内容应为 1 到 10000 个字符。");
+                if (note.CreatedUtc == DateTime.MinValue || note.UpdatedUtc == DateTime.MinValue)
+                    throw new InvalidDataException("随笔创建或更新时间无效。");
+                note.CreatedUtc = Utc(note.CreatedUtc);
+                note.UpdatedUtc = Utc(note.UpdatedUtc);
+                if (note.CreatedUtc == DateTime.MinValue || note.UpdatedUtc == DateTime.MinValue || note.UpdatedUtc < note.CreatedUtc)
+                    throw new InvalidDataException("随笔创建或更新时间无效。");
+            }
         }
 
         private static void ValidateTaskActivityLink(TaskActivityLink link)
@@ -701,6 +742,48 @@ namespace TimeTrace
             Data.AlwaysOnTop = enabled;
             try { Save(); }
             catch { Data.AlwaysOnTop = previous; throw; }
+        }
+
+        public QuickNote AddNote(string content)
+        {
+            string normalized = NoteContent(content);
+            DateTime now = DateTime.UtcNow;
+            var note = new QuickNote { Id = Guid.NewGuid().ToString("N"), Content = normalized, CreatedUtc = now, UpdatedUtc = now };
+            Data.Notes.Add(note);
+            try { Save(); }
+            catch { Data.Notes.Remove(note); throw; }
+            return note;
+        }
+
+        public void UpdateNote(string id, string content)
+        {
+            QuickNote note = FindNote(id);
+            string normalized = NoteContent(content);
+            if (String.Equals(note.Content, normalized, StringComparison.Ordinal)) return;
+            string previousContent = note.Content;
+            DateTime previousUpdated = note.UpdatedUtc;
+            note.Content = normalized;
+            // A backwards system-clock adjustment must not invalidate a saved note.
+            DateTime now = DateTime.UtcNow;
+            note.UpdatedUtc = now < previousUpdated ? previousUpdated : now;
+            try { Save(); }
+            catch { note.Content = previousContent; note.UpdatedUtc = previousUpdated; throw; }
+        }
+
+        public void DeleteNote(string id)
+        {
+            QuickNote note = FindNote(id);
+            int index = Data.Notes.IndexOf(note);
+            Data.Notes.RemoveAt(index);
+            try { Save(); }
+            catch { Data.Notes.Insert(index, note); throw; }
+        }
+
+        private QuickNote FindNote(string id)
+        {
+            QuickNote note = Data.Notes.FirstOrDefault(item => item.Id == id);
+            if (note == null) throw new ArgumentException("随笔不存在或已删除。", "id");
+            return note;
         }
 
         public TaskProject AddProject(string name, DateTime nowUtc)

@@ -55,6 +55,7 @@ if ($Test) {
     $buildDirectory = Join-Path $projectRoot 'build'
     [System.IO.Directory]::CreateDirectory($buildDirectory) | Out-Null
     $integrationSources = @($sources | Where-Object { [System.IO.Path]::GetFileName($_) -ne 'Program.cs' } | ForEach-Object { 'src\' + [System.IO.Path]::GetFileName($_) }) + @('tests\PomodoroIntegrationTests.cs')
+    $notesIntegrationSources = @($sources | Where-Object { [System.IO.Path]::GetFileName($_) -ne 'Program.cs' } | ForEach-Object { 'src\' + [System.IO.Path]::GetFileName($_) }) + @('tests\NotesIntegrationTests.cs')
     $suites = @(
         @{ Name='StorageTests'; Sources=@('src\Storage.cs','src\LocalFileScope.cs','tests\StorageTests.cs') },
         @{ Name='SingleInstanceTests'; Sources=@('src\SingleInstance.cs','tests\SingleInstanceTests.cs') },
@@ -64,7 +65,10 @@ if ($Test) {
         @{ Name='RecurringTaskTests'; Sources=@('src\Storage.cs','src\LocalFileScope.cs','tests\RecurringTaskTests.cs') },
         @{ Name='PomodoroTests'; Sources=@('src\PomodoroTimer.cs','tests\PomodoroTests.cs') },
         @{ Name='PomodoroNoticeTests'; Sources=@('src\Storage.cs','src\LocalFileScope.cs','src\Theme.cs','src\PomodoroNotice.cs','tests\PomodoroNoticeTests.cs') },
-        @{ Name='PomodoroIntegrationTests'; Sources=$integrationSources }
+        @{ Name='PomodoroIntegrationTests'; Sources=$integrationSources },
+        @{ Name='NoteStorageTests'; Sources=@('src\Storage.cs','src\LocalFileScope.cs','tests\NoteStorageTests.cs') },
+        @{ Name='NotesViewTests'; Sources=@('src\Storage.cs','src\LocalFileScope.cs','src\Theme.cs','src\NotesView.cs','tests\NotesViewTests.cs') },
+        @{ Name='NotesIntegrationTests'; Sources=$notesIntegrationSources }
     )
     $failures = New-Object 'System.Collections.Generic.List[string]'
     foreach ($suite in $suites) {

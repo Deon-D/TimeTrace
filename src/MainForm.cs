@@ -43,10 +43,13 @@ namespace TimeTrace
         private readonly Label backgroundTimer = Theme.Label("", 9, Theme.Accent, false);
         private readonly ActionButton timeNavigation = new ActionButton(false);
         private readonly ActionButton taskNavigation = new ActionButton(false);
+        private readonly ActionButton notesNavigation = new ActionButton(false);
         private readonly Panel pages = new Panel();
         private Control timePage;
         private TaskTraceView taskPage;
+        private NotesView notesPage;
         private bool showingTasks;
+        private bool showingNotes;
         private readonly WindowLifetime lifetime;
         private DateTime selectedDay = DateTime.Today;
         private DateTime lastToday = DateTime.Today;
@@ -70,6 +73,8 @@ namespace TimeTrace
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             BuildLayout();
             lifetime = new WindowLifetime(this, store, StopRecording, true);
+            lifetime.PrepareExit = PrepareNotesExit;
+            FormClosing += SaveNotesOnClosing;
             BuildMenu(); RefreshSuggestions(); SyncRunning();
             ticker.Interval = 1000; ticker.Tick += Tick; ticker.Start();
             Shown += delegate
@@ -81,7 +86,7 @@ namespace TimeTrace
             };
             KeyDown += delegate(object sender, KeyEventArgs args)
             {
-                if (!showingTasks && args.Control && args.KeyCode == Keys.Enter) { args.SuppressKeyPress = true; ToggleTimer(this, EventArgs.Empty); }
+                if (!showingTasks && !showingNotes && args.Control && args.KeyCode == Keys.Enter) { args.SuppressKeyPress = true; ToggleTimer(this, EventArgs.Empty); }
             };
             ResumeLayout(true);
         }
@@ -98,6 +103,19 @@ namespace TimeTrace
             base.Dispose(disposing);
         }
         public void RestoreFromBackground() { lifetime.Restore(); }
+        private bool PrepareNotesExit()
+        {
+            if (notesPage == null || !notesPage.HasDraft) return true;
+            if (notesPage.TrySaveDraft()) return true;
+            ShowNotesPage();
+            if (lifetime != null) lifetime.Restore();
+            return false;
+        }
+        private void SaveNotesOnClosing(object sender, FormClosingEventArgs args)
+        {
+            // WindowLifetime has already cancelled ordinary X / Alt+F4 closes.
+            if (!args.Cancel && !PrepareNotesExit()) args.Cancel = true;
+        }
         private void FitToWorkingArea()
         {
             Rectangle work = Screen.FromControl(this).WorkingArea;
@@ -113,19 +131,22 @@ namespace TimeTrace
             shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 72));
             shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             Controls.Add(shell);
-            TableLayoutPanel header = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 5, RowCount = 1, Margin = new Padding(0, 0, 0, 14) };
+            TableLayoutPanel header = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 6, RowCount = 1, Margin = new Padding(0, 0, 0, 14) };
             header.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 156));
             header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 160));
             header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 160));
+            header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 90));
             header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 44));
             brand.Font = new Font("Segoe UI", 18, FontStyle.Bold);
             header.Controls.Add(brand, 0, 0);
             timeNavigation.Text = "TimeTrace · 时间"; timeNavigation.Dock = DockStyle.Fill; timeNavigation.Margin = new Padding(0, 9, 10, 9); timeNavigation.AccessibleName = "TimeTrace 时间记录页面";
             taskNavigation.Text = "TaskTrace · 任务"; taskNavigation.Dock = DockStyle.Fill; taskNavigation.Margin = new Padding(0, 9, 10, 9); taskNavigation.AccessibleName = "TaskTrace 项目任务页面";
+            notesNavigation.Text = "随笔"; notesNavigation.Dock = DockStyle.Fill; notesNavigation.Margin = new Padding(0, 9, 10, 9); notesNavigation.AccessibleName = "随笔页面";
             timeNavigation.Click += delegate { ShowPage(false); }; taskNavigation.Click += delegate { ShowPage(true); };
-            header.Controls.Add(timeNavigation, 1, 0); header.Controls.Add(taskNavigation, 2, 0);
+            notesNavigation.Click += delegate { ShowNotesPage(); };
+            header.Controls.Add(timeNavigation, 1, 0); header.Controls.Add(taskNavigation, 2, 0); header.Controls.Add(notesNavigation, 3, 0);
             TableLayoutPanel headerInfo = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = new Padding(8, 5, 12, 5) };
             headerInfo.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             headerInfo.RowStyles.Add(new RowStyle(SizeType.Percent, 50)); headerInfo.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
@@ -134,9 +155,9 @@ namespace TimeTrace
             backgroundTimer.TextAlign = ContentAlignment.MiddleRight; backgroundTimer.Cursor = Cursors.Hand; backgroundTimer.AccessibleName = "后台计时状态";
             backgroundTimer.AutoEllipsis = true;
             backgroundTimer.Click += delegate { ShowPage(false); };
-            headerInfo.Controls.Add(backgroundTimer, 0, 1); header.Controls.Add(headerInfo, 3, 0);
+            headerInfo.Controls.Add(backgroundTimer, 0, 1); header.Controls.Add(headerInfo, 4, 0);
             menuButton.Text = "···"; menuButton.Ghost = true; menuButton.Font = new Font("Segoe UI", 16); menuButton.Dock = DockStyle.Fill; menuButton.Margin = new Padding(0, 9, 0, 9); menuButton.AccessibleName = "更多选项";
-            menuButton.Click += delegate { menu.Show(menuButton, new Point(0, menuButton.Height)); }; header.Controls.Add(menuButton, 4, 0); shell.Controls.Add(header, 0, 0);
+            menuButton.Click += delegate { menu.Show(menuButton, new Point(0, menuButton.Height)); }; header.Controls.Add(menuButton, 5, 0); shell.Controls.Add(header, 0, 0);
             pages.Dock = DockStyle.Fill; pages.Margin = Padding.Empty; shell.Controls.Add(pages, 0, 1);
 
             TableLayoutPanel root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Margin = Padding.Empty };
@@ -220,16 +241,24 @@ namespace TimeTrace
             bottom.Controls.Add(footer, 0, 0); Label hint = Theme.Label("双击记录可编辑", 9, Theme.Muted, false); hint.TextAlign = ContentAlignment.MiddleRight; bottom.Controls.Add(hint, 1, 0); root.Controls.Add(bottom, 0, 4);
             taskPage = new TaskTraceView(store) { Dock = DockStyle.Fill, Margin = Padding.Empty, Visible = false };
             pages.Controls.Add(taskPage);
+            notesPage = new NotesView(store) { Dock = DockStyle.Fill, Margin = Padding.Empty, Visible = false };
+            pages.Controls.Add(notesPage);
             ShowPage(false);
         }
         private void ShowPage(bool tasks)
         {
-            showingTasks = tasks;
-            timePage.Visible = !tasks; taskPage.Visible = tasks;
-            (tasks ? (Control)taskPage : timePage).BringToFront();
-            timeNavigation.Selected = !tasks; taskNavigation.Selected = tasks;
-            timeNavigation.Invalidate(); taskNavigation.Invalidate();
-            if (tasks) { if (IsHandleCreated) taskPage.RefreshView(); }
+            SelectPage(tasks ? 1 : 0);
+        }
+        private void ShowNotesPage() { SelectPage(2); }
+        private void SelectPage(int page)
+        {
+            showingTasks = page == 1; showingNotes = page == 2;
+            timePage.Visible = page == 0; taskPage.Visible = showingTasks; notesPage.Visible = showingNotes;
+            (showingNotes ? (Control)notesPage : showingTasks ? (Control)taskPage : timePage).BringToFront();
+            timeNavigation.Selected = page == 0; taskNavigation.Selected = showingTasks; notesNavigation.Selected = showingNotes;
+            timeNavigation.Invalidate(); taskNavigation.Invalidate(); notesNavigation.Invalidate();
+            if (showingNotes) { if (IsHandleCreated) notesPage.RefreshView(); }
+            else if (showingTasks) { if (IsHandleCreated) taskPage.RefreshView(); }
             else if (IsHandleCreated) { RefreshActivityLink(); RefreshRecords(); if (store.Data.Running == null) input.Editor.Focus(); }
         }
         private void ChooseTaskActivity(object sender, EventArgs args)
@@ -287,7 +316,7 @@ namespace TimeTrace
             {
                 MessageBox.Show(this, "TimeTrace v" + Application.ProductVersion + " · 离线版\n\n" +
                     "仅在你点击“检查更新”时连接 GitHub 获取软件更新。\n" +
-                    "其他操作不联网，不上传记录、任务或进展。\n" +
+                    "其他操作不联网，不上传记录、任务、进展或随笔。\n" +
                     "仅使用程序自身目录中的数据，不扫描其他目录。\n" +
                     "CSV 仅导出到 Data\\Exports。\n\n" +
                     "更新文件仅暂存于程序目录的 .updates 文件夹。\n" +
@@ -320,7 +349,7 @@ namespace TimeTrace
                 quit.Text = store.Data.Running == null ? "退出应用" : "结束记录并退出";
                 pomodoroItem.Text = pomodoro.IsRunning ? "关闭番茄钟" : "开启番茄钟（40 / 10 分钟）";
                 pomodoroItem.Checked = pomodoro.IsRunning;
-                pomodoroItem.Enabled = !busy && (pomodoro.IsRunning || store.Data.Running != null || !showingTasks);
+                pomodoroItem.Enabled = !busy && (pomodoro.IsRunning || store.Data.Running != null || (!showingTasks && !showingNotes));
             };
         }
         private void CheckForUpdates(object sender, EventArgs args)
@@ -334,6 +363,7 @@ namespace TimeTrace
             if (prepared == null) return;
             try
             {
+                if (!PrepareNotesExit()) { UpdateService.CancelInstall(prepared); return; }
                 if (store.Data.Running != null)
                 {
                     StopRecording();
@@ -421,7 +451,7 @@ namespace TimeTrace
             UpdatePomodoro();
             UpdateClock();
             if (DateTime.Today != lastToday) { if (selectedDay == lastToday) selectedDay = DateTime.Today; lastToday = DateTime.Today; headerDate.Text = DateTime.Today.ToString("M 月 d 日"); RefreshRecords(); }
-            if (!Visible || WindowState == FormWindowState.Minimized || showingTasks) return;
+            if (!Visible || WindowState == FormWindowState.Minimized || showingTasks || showingNotes) return;
             UpdateSummary(); foreach (Control control in records.Controls) { RecordView row = control as RecordView; if (row != null && row.Running) { row.Record.EndUtc = DateTime.UtcNow; row.Invalidate(); } }
         }
         private void UpdateClock()

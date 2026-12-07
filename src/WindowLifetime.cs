@@ -25,6 +25,7 @@ namespace TimeTrace
         private bool disposed;
 
         public bool CloseToTray { get; set; }
+        public Func<bool> PrepareExit { get; set; }
 
         public WindowLifetime(Form form, DataStore store, Action stopRecording, bool closeToTray)
         {
@@ -86,6 +87,7 @@ namespace TimeTrace
             exiting = true;
             try
             {
+                if (PrepareExit != null && !PrepareExit()) { Restore(); return; }
                 // Do not quit if saving failed: the active interval remains recoverable.
                 if (store.Data.Running != null)
                 {
