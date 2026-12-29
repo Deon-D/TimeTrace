@@ -1,10 +1,10 @@
-# TimeTrace 时间记录、任务与随笔 · v1.15
+# TimeTrace 时间记录、任务与随笔 · v1.16
 
 一个轻量的 Windows 桌面应用，时间记录、任务管理与随笔均在本地离线完成。在 TimeTrace 页面记录活动时间，在 TaskTrace 页面管理项目和子任务，在随笔页面随时记下想法、编辑内容，完成后删除。单个 EXE 即可运行，业务数据仅在程序旁的 `Data` 文件夹内读写。
 
 ## 启动
 
-在浏览器中从公开仓库的 [Releases 页面](https://github.com/Deon-D/TimeTrace/releases/latest) 手动下载 `TimeTrace-Windows-v1.15.zip`，解压后双击 `TimeTrace.exe`。项目根目录也提供该便携包；本机最新程序位于 `dist\TimeTrace.exe`，本次发布产物位于 `dist\v1.15\TimeTrace.exe`。
+在浏览器中从公开仓库的 [Releases 页面](https://github.com/Deon-D/TimeTrace/releases/latest) 手动下载 `TimeTrace-Windows-v1.16.zip`，解压后双击 `TimeTrace.exe`。项目根目录也提供该便携包；本机最新程序位于 `dist\TimeTrace.exe`，本次发布产物位于 `dist\v1.16\TimeTrace.exe`。
 
 沿用已有数据时，请从菜单退出旧版并备份 `Data`，再用新版 EXE 替换原程序，保留原有 `Data` 文件夹。直接在新目录启动会使用该目录自己的 `Data`。
 
@@ -12,7 +12,7 @@
 
 窗口顶部可切换 **TimeTrace**、**TaskTrace** 和 **随笔** 三个主页面；切换页面时，TimeTrace 中已经开始的计时继续运行。本版没有新增运行依赖。
 
-v1.15 延续选定的 B「暖灰纸感」界面：米白底色、鼠尾草绿按钮和暖灰边框。TaskTrace 保留紧凑行高与留白，项目以分组卡片显示，子任务缩进排列；名称、计划完成日期和最新进展在同一行展示。窗口支持调整大小和最大化。
+v1.16 延续选定的 B「暖灰纸感」界面：米白底色、鼠尾草绿按钮和暖灰边框。TaskTrace 保留紧凑行高与留白，项目以分组卡片显示，子任务缩进排列；名称、计划完成日期和最新进展在同一行展示。窗口支持调整大小和最大化。
 
 ## 单实例运行
 
@@ -80,7 +80,9 @@ v1.15 延续选定的 B「暖灰纸感」界面：米白底色、鼠尾草绿按
 
 优先级可选“高”“中”“低”，默认“中”；项目和一次性任务的计划完成日期可不设置，设置时只选择年月日。重复任务的周期日期自动确定。列表中省略的文字不会从数据中删除，双击子任务可在详情中查看、选择和复制完整内容。
 
-创建项目时自动分配 `1`、`2` 等编号；子任务在所属项目内依次编号，例如项目 `1` 下的 `1.1`、`1.2`。编号会随数据保存，删除后不复用，也不会因排序或编辑名称、优先级而改变。各项目的子任务编号独立分配。
+项目按创建顺序编号为 `1`、`2` 等。**删空所有项目后，新项目从 `1` 重新编号**，即使中途退出并重启也一样。只删除部分项目时，剩余项目保留原编号，新项目沿用原来的序号往后排。筛选使列表暂时为空时，编号不会重置。
+
+各项目的子任务独立编号，例如项目 `1` 下的 `1.1`、`1.2`。同一项目内删除子任务后不复用其编号。排序、改名或调整优先级都不会改变已有编号。历史计时按独立 ID 关联，项目编号重新使用后仍保留原来的项目和子任务信息。
 
 项目之间、同一项目内的子任务都按“高 → 中 → 低”优先级排序；优先级相同时，按编号升序排列。因此显示顺序可能与创建顺序不同，编号仍保持不变。
 
@@ -173,7 +175,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 需要将构建产物放在独立目录并执行测试时：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Test -OutputDirectory 'dist\v1.15'
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Test -OutputDirectory 'dist\v1.16'
 ```
 
 也可以在资源管理器中右键 `build.ps1`，选择“使用 PowerShell 运行”。Windows 默认不会通过双击执行 `.ps1` 脚本。
@@ -203,13 +205,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Test
 
 ## 本次验证
 
-本机共通过 1163 项检查，另 2 项文件符号链接检查因 Windows 权限跳过；junction 与 hardlink 检查通过。新增随笔存储 78 项、页面交互 52 项和主窗口集成 50 项检查全部通过。
-
-v1.15 在原有九套检查的基础上增加随笔存储、页面交互与主窗口集成检查。所有测试使用独立目录，不修改实际记录；番茄测试使用注入时钟，无需实际等待 40 分钟。运行结果以本次发布提交对应的 [Verify Windows build 工作流](https://github.com/Deon-D/TimeTrace/actions/workflows/verify.yml) 为准。
+v1.16 补充了项目清空后重新编号的回归测试，覆盖重启、写入失败和历史计时关联。完整检查结果可在本次提交的 [Windows 构建记录](https://github.com/Deon-D/TimeTrace/actions/workflows/verify.yml) 查看。
 
 ## 发布维护
 
-1. 递增 `src/AssemblyInfo.cs` 的 `AssemblyVersion`、`AssemblyFileVersion` 及 `src/app.manifest` 的 `assemblyIdentity version`，三者保持一致。正式 Release 标签使用对应的 `v主版本.次版本[.修订版]`，例如文件版本 `1.15.0.0` 对应 `v1.15`；文件版本必须与标签规范化后的版本一致。
+1. 递增 `src/AssemblyInfo.cs` 的 `AssemblyVersion`、`AssemblyFileVersion` 及 `src/app.manifest` 的 `assemblyIdentity version`，三者保持一致。正式 Release 标签使用对应的 `v主版本.次版本[.修订版]`，例如文件版本 `1.16.0.0` 对应 `v1.16`；文件版本必须与标签规范化后的版本一致。
 2. 执行构建和全部测试，并确认 Windows CI 通过。更新说明中的版本、验证结果和包名须与实际产物一致。
 3. 用同一份构建的 `TimeTrace.exe` 和 `使用说明.txt` 制作便携 ZIP，不包含 `Data`、测试数据或本机配置。计算最终 EXE 的 SHA-256，生成 UTF-8 的 `SHA256SUMS.txt`；至少包含一行 `<64 位十六进制哈希>  TimeTrace.exe`，文件名必须完全一致。可同时写入便携 ZIP 的哈希。
 4. 在 [仓库 Releases](https://github.com/Deon-D/TimeTrace/releases) 创建对应标签的草稿，上传三个附件：`TimeTrace.exe`、`SHA256SUMS.txt`、`TimeTrace-Windows-v版本.zip`。确认附件完整、版本和哈希正确后发布为正式 Release，并设为最新版本。用户在应用内手动更新时需要前两个独立附件，ZIP 供应用外手动下载；只上传 ZIP 不足以支持应用内更新。
@@ -228,8 +228,8 @@ v1.15 在原有九套检查的基础上增加随笔存储、页面交互与主�
 - `src\NotesView.cs`：随笔输入、列表、编辑与删除界面；随笔数据存储使用 `src\Storage.cs`。
 - `build.ps1`：构建与测试入口。
 - `.github\workflows\verify.yml`：Windows CI 构建与测试。
-- `dist\TimeTrace.exe`：默认构建及本机最新程序；本次发布产物位于 `dist\v1.15\TimeTrace.exe`。
+- `dist\TimeTrace.exe`：默认构建及本机最新程序；本次发布产物位于 `dist\v1.16\TimeTrace.exe`。
 - `dist\使用说明.txt`：随便携版交付的使用说明。
-- `TimeTrace-Windows-v1.15.zip`：便携版发布包。
+- `TimeTrace-Windows-v1.16.zip`：便携版发布包。
 
 本版聚焦本地个人记录，尚未提供跨设备同步。

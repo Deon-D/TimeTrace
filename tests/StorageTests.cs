@@ -203,7 +203,9 @@ internal static class StorageTests
         Check(store.AddTask(high.Id, "清空后新增任务", now).Number == 6, "empty task list retains its high-water counter");
         foreach (TaskProject project in store.Data.Projects.ToList()) store.DeleteProject(project.Id);
         store = new DataStore(directory);
-        Check(store.AddProject("清空后新增项目", now).Number == 6, "empty project list retains its high-water counter");
+        Check(store.AddProject("清空后新增项目", now).Number == 1, "first project after clearing and reopening starts at one");
+        store = new DataStore(directory);
+        Check(store.AddProject("继续新增项目", now).Number == 2, "restarted numbering continues after reopening");
         store.Data.NextProjectNumber = Int32.MaxValue;
         store.Save();
         before = new JavaScriptSerializer().Serialize(store.Data);
@@ -228,6 +230,34 @@ internal static class StorageTests
         CheckInvalidTaskFile(root, "zero-task-counter", delegate(AppData data) { data.Projects[0].NextTaskNumber = 0; });
         CheckInvalidTaskFile(root, "reused-project-counter", delegate(AppData data) { data.NextProjectNumber = data.Projects[0].Number; });
         CheckInvalidTaskFile(root, "reused-task-counter", delegate(AppData data) { data.Projects[0].NextTaskNumber = data.Projects[0].Tasks[0].Number; });
+    }
+
+    private static void CheckProjectNumberReset(string root, DateTime now)
+    {
+        string directory = Path.Combine(root, "project-number-reset");
+        var store = new DataStore(directory);
+        // A previous session may already have left an empty list with a high counter.
+        store.Data.NextProjectNumber = 19;
+        File.WriteAllText(store.FilePath, new JavaScriptSerializer().Serialize(store.Data), new UTF8Encoding(false));
+        store = new DataStore(directory);
+        CheckWriteFailure(store, delegate { store.AddProject("保存失败", now); }, "failed first project after reset preserves empty list");
+        TaskProject old = store.AddProject("旧项目", now);
+        Check(old.Number == 1, "an already empty list ignores a stale project counter");
+        store.StartTaskActivity(old.Id, null, null, now);
+        store.Stop(now.AddMinutes(1));
+        store.StartTaskActivity(old.Id, null, null, now.AddMinutes(2));
+        CheckWriteFailure(store, delegate { store.DeleteProject(old.Id); }, "last project deletion failure preserves numbering");
+        store.DeleteProject(old.Id);
+        TaskProject replacement = store.AddProject("新项目", now.AddMinutes(3));
+        Check(replacement.Number == 1 && replacement.Id != old.Id, "an immediate replacement gets number one and a fresh identity");
+        store = new DataStore(directory);
+        TaskActivityLink history = store.Data.Records.Single().TaskLink;
+        TaskActivityLink running = store.Data.Running.TaskLink;
+        Check(history.ProjectId == old.Id && history.ProjectName == old.Name && history.ProjectNumber == 1,
+            "saved activity keeps its original project when the number is reused");
+        Check(running.ProjectId == old.Id && running.ProjectName == old.Name && running.ProjectNumber == 1 &&
+            store.Stop(now.AddMinutes(4)).TaskLink.ProjectId == old.Id,
+            "active timer retains the deleted project through restart and stop");
     }
 
     private static void CheckLegacyNumberMigration(string root, DateTime now, bool explicitZero)
@@ -796,6 +826,7 @@ internal static class StorageTests
             Check(new DataStore(Path.Combine(root, "activity-transaction")).Data.Records[0].EventName == "成功重试", "free-text start retries after save failure");
             CheckProjects(root, start);
             CheckTaskOrdering(root, start);
+            CheckProjectNumberReset(root, start);
             CheckPlanningAndWindowSettings(root, start);
             CheckTaskProgress(root, start);
             CheckTaskActivities(root, start);

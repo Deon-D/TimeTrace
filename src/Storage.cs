@@ -799,15 +799,17 @@ namespace TimeTrace
         public TaskProject AddProject(string name, TaskPriority priority, DateTime? dueUtc, DateTime nowUtc)
         {
             CheckPriority(priority);
-            CheckNextNumber(Data.NextProjectNumber);
             int previousNext = Data.NextProjectNumber;
+            // An empty list starts a fresh sequence, even if a prior counter was saved.
+            int number = Data.Projects.Count == 0 ? 1 : previousNext;
+            CheckNextNumber(number);
             var project = new TaskProject
             {
                 Id = Guid.NewGuid().ToString("N"), Name = TaskText(name, 80, "项目名称"),
                 CreatedUtc = TaskTime(nowUtc), Tasks = new List<ProjectTask>(),
-                Number = previousNext, Priority = priority, DueUtc = DueTime(dueUtc)
+                Number = number, Priority = priority, DueUtc = DueTime(dueUtc)
             };
-            Data.NextProjectNumber++;
+            Data.NextProjectNumber = number + 1;
             Data.Projects.Add(project);
             try { Save(); }
             catch { Data.Projects.Remove(project); Data.NextProjectNumber = previousNext; throw; }
